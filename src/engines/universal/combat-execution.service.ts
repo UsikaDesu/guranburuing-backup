@@ -4,9 +4,10 @@ import { UniversalContext } from './types.js';
 import { CombatResolutionService } from './combat-resolution.service.js';
 import { StepExecutionMonitorService } from './step-execution-monitor.service.js';
 import { WorkflowStep, isSoloWorkflowTemplate } from '../../types/workflow.types.js';
-import { config } from '../../config.js';
+import { config, getAnimationSpeedupSettings } from '../../config.js';
 import {
   humanizedClick,
+  emitClickTelemetry,
   humanReactionDelay,
   randomDelay,
   logNormalDelay,
@@ -324,7 +325,8 @@ export class CombatExecutionService {
         }
       }, Date.now() - start).catch(() => null);
 
-      const waveState = await this.page.evaluate((tgt: number) => {
+      const animCfg = getAnimationSpeedupSettings();
+      const waveState = await this.page.evaluate((tgt: number, unlockLocks: boolean) => {
         const stage = (window as any).stage;
         const gStatus = stage?.gGameStatus;
         const pJsn = stage?.pJsnData;
@@ -384,7 +386,9 @@ export class CombatExecutionService {
         ) as HTMLElement;
         const char4Ready = !!(char4El && char4El.offsetParent !== null && !char4El.classList.contains('invisible'));
 
-        if (effectiveWave >= tgt && char4Ready && gStatus) {
+        if (!unlockLocks) {
+          // Preserve native GBF lock state unless lock unlock is explicitly enabled
+        } else if (effectiveWave >= tgt && char4Ready && gStatus) {
           gStatus.lock = false;
           gStatus.btn_lock = false;
           gStatus.animation = false;
@@ -401,7 +405,7 @@ export class CombatExecutionService {
           hasAttackBtn,
           ready: effectiveWave >= tgt && (char4Ready || allCharsVisible)
         };
-      }, targetWave).catch(() => ({ currentWave: 1, allCharsVisible: false, char4Ready: false, isLocked: true, hasAttackBtn: false, ready: false }));
+      }, targetWave, animCfg.unlockLocks).catch(() => ({ currentWave: 1, allCharsVisible: false, char4Ready: false, isLocked: true, hasAttackBtn: false, ready: false }));
 
       if (waveState.ready) {
         console.log(`[Combat] 🌊 Wave ${waveState.currentWave} active and character 4 / frontline fully loaded.`);
@@ -609,11 +613,14 @@ export class CombatExecutionService {
       const canTapBack = now - lastBackTapAt >= backTapCooldownMs;
       const canTapOpen = now - lastOpenTapAt >= openTapCooldownMs;
 
+      const pollAnimCfg = getAnimationSpeedupSettings();
       const pollState = await this.page.evaluate(
-        (cNum: number, sNum: number, allowBackTap: boolean, allowOpenTap: boolean) => {
-          const cjs = (window as any).createjs;
-          if (cjs?.Tween?.tick) {
-            cjs.Tween.tick(1200, false);
+        (cNum: number, sNum: number, allowBackTap: boolean, allowOpenTap: boolean, allowSpeedup: boolean, tickMs: number) => {
+          if (allowSpeedup) {
+            const cjs = (window as any).createjs;
+            if (cjs?.Tween?.tick) {
+              cjs.Tween.tick(tickMs, false);
+            }
           }
 
           const stage = (window as any).stage;
@@ -790,7 +797,9 @@ export class CombatExecutionService {
         char,
         skill,
         canTapBack,
-        canTapOpen
+        canTapOpen,
+        pollAnimCfg.enabled,
+        Math.round(1200 * pollAnimCfg.tickScale)
       ).catch(() => ({ status: 'error', name: '', recast: '', railCount: 0 }));
 
       if (pollState.name) {
@@ -1020,6 +1029,7 @@ export class CombatExecutionService {
         }
 
         // Human motor reaction cadence, fatigue tracking, & 2D Gaussian/Bezier cursor movement before skill actuation
+        let skillHybridTelemetry: { x: number; y: number; ox: number; vw: number; vh: number; dx: number; dy: number } | null = null;
         if (this.ctx.template.humanMotor !== false) {
           if (!(config.isProduction || config.EXECUTION_MODE === 'dom')) {
             const btnBox = await this.page.evaluate((cNum: number, sNum: number) => {
@@ -1031,12 +1041,34 @@ export class CombatExecutionService {
               ) as HTMLElement | null;
               if (!el || typeof el.getBoundingClientRect !== 'function') return null;
               const r = el.getBoundingClientRect();
-              return r && r.width > 6 && r.height > 6 ? { x: r.left, y: r.top, width: r.width, height: r.height } : null;
+              if (!r || r.width <= 6 || r.height <= 6) return null;
+              const root = document.querySelector('#wrapper, .contents, .cnt-raid') as HTMLElement | null;
+              const gr = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
+              const cx = r.left + r.width / 2;
+              const useRoot = Boolean(gr && gr.width >= 240 && cx >= gr.left - 8 && cx <= gr.right + 8);
+              return {
+                x: r.left,
+                y: r.top,
+                width: r.width,
+                height: r.height,
+                ox: useRoot ? Math.max(0, gr!.left) : 0,
+                vw: useRoot ? Math.min(gr!.width, window.innerWidth || gr!.width) : (window.innerWidth || 600),
+                vh: window.innerHeight || 960,
+              };
             }, char, skill).catch(() => null);
 
             if (btnBox) {
               const targetPt = sampleTargetCoordinate(btnBox);
               await moveMouseSmoothly(this.page, targetPt).catch(() => null);
+              skillHybridTelemetry = {
+                x: targetPt.x,
+                y: targetPt.y,
+                ox: btnBox.ox,
+                vw: btnBox.vw,
+                vh: btnBox.vh,
+                dx: targetPt.x - (btnBox.x + btnBox.width / 2),
+                dy: targetPt.y - (btnBox.y + btnBox.height / 2),
+              };
             }
           }
           if (isTurbo) {
@@ -1058,7 +1090,7 @@ export class CombatExecutionService {
           ) as HTMLElement | null;
           const rawTarget = specificEl || listEl;
           if (!rawTarget || rawTarget.offsetParent === null) {
-            return { clicked: false, abilityId: '', preClassName: '|', preRailCount: 0 };
+            return { clicked: false, abilityId: '', preClassName: '|', preRailCount: 0, rect: null as any };
           }
 
           const container = ((typeof rawTarget.closest === 'function' ? rawTarget.closest('.lis-ability') : null) || rawTarget) as HTMLElement;
@@ -1075,14 +1107,61 @@ export class CombatExecutionService {
           );
           const preRailCount = preRailItems ? preRailItems.length : 0;
 
+          let rect: { x: number; y: number; ox: number; vw: number; vh: number } | null = null;
+          if (typeof btn.getBoundingClientRect === 'function') {
+            const r = btn.getBoundingClientRect();
+            if (r && r.width > 0 && r.height > 0) {
+              const cx = r.left + r.width / 2;
+              const cy = r.top + r.height / 2;
+              const root = document.querySelector('#wrapper, .contents, .cnt-raid') as HTMLElement | null;
+              const gr = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
+              const useRoot = Boolean(gr && gr.width >= 240 && cx >= gr.left - 8 && cx <= gr.right + 8);
+              rect = {
+                x: cx,
+                y: cy,
+                ox: useRoot ? Math.max(0, gr!.left) : 0,
+                vw: useRoot ? Math.min(gr!.width, window.innerWidth || gr!.width) : (window.innerWidth || 600),
+                vh: window.innerHeight || 960,
+              };
+            }
+          }
+
           const $ = (window as any).$ || (window as any).Zepto;
           if ($) {
             $(btn).trigger('tap');
           } else if (typeof btn.click === 'function') {
             btn.click();
           }
-          return { clicked: true, abilityId: abilityId || '', preClassName, preRailCount };
-        }, char, skill).catch(() => ({ clicked: false, abilityId: '', preClassName: '|', preRailCount: 0 }));
+          return { clicked: true, abilityId: abilityId || '', preClassName, preRailCount, rect };
+        }, char, skill).catch(() => ({ clicked: false, abilityId: '', preClassName: '|', preRailCount: 0, rect: null as any }));
+
+        if (pressResult.clicked) {
+          if (skillHybridTelemetry) {
+            emitClickTelemetry({
+              m: 'hybrid',
+              x: Number(skillHybridTelemetry.x.toFixed(1)),
+              y: Number(skillHybridTelemetry.y.toFixed(1)),
+              ox: Number(skillHybridTelemetry.ox.toFixed(1)),
+              oy: 0,
+              vw: Math.round(skillHybridTelemetry.vw),
+              vh: Math.round(skillHybridTelemetry.vh),
+              dx: Number(skillHybridTelemetry.dx.toFixed(1)),
+              dy: Number(skillHybridTelemetry.dy.toFixed(1)),
+            });
+          } else if (pressResult.rect) {
+            emitClickTelemetry({
+              m: 'dom',
+              x: Number(pressResult.rect.x.toFixed(1)),
+              y: Number(pressResult.rect.y.toFixed(1)),
+              ox: Number(pressResult.rect.ox.toFixed(1)),
+              oy: 0,
+              vw: Math.round(pressResult.rect.vw),
+              vh: Math.round(pressResult.rect.vh),
+            });
+          } else {
+            emitClickTelemetry({ m: 'dom' });
+          }
+        }
 
         if (pressResult.abilityId) {
           lastAbilityId = pressResult.abilityId;
@@ -1118,9 +1197,12 @@ export class CombatExecutionService {
 
           while (Date.now() < popupDeadline && !netResolved) {
             const shouldRetapSkill = !retappedSkillForPopup && (Date.now() - popupStart >= (isTurbo ? 450 : 700));
-            targetSelected = await this.page.evaluate((cNum: number, sNum: number, tIdx: number, retapSkill: boolean) => {
-              const cjs = (window as any).createjs;
-              if (cjs?.Tween?.tick) cjs.Tween.tick(800, false);
+            const popupAnimCfg = getAnimationSpeedupSettings();
+            targetSelected = await this.page.evaluate((cNum: number, sNum: number, tIdx: number, retapSkill: boolean, allowSpeedup: boolean, tickMs: number) => {
+              if (allowSpeedup) {
+                const cjs = (window as any).createjs;
+                if (cjs?.Tween?.tick) cjs.Tween.tick(tickMs, false);
+              }
 
               const popups = Array.from(
                 document.querySelectorAll('.pop-usual, .pop-select-member, .prt-popup-body, .pop-target, #pop')
@@ -1154,7 +1236,7 @@ export class CombatExecutionService {
                 }
               }
               return false;
-            }, char, skill, targetIdx, shouldRetapSkill).catch(() => false);
+            }, char, skill, targetIdx, shouldRetapSkill, popupAnimCfg.enabled, Math.round(800 * popupAnimCfg.tickScale)).catch(() => false);
 
             if (shouldRetapSkill) {
               retappedSkillForPopup = true;
@@ -1187,10 +1269,13 @@ export class CombatExecutionService {
             break;
           }
 
+          const queueAnimCfg = getAnimationSpeedupSettings();
           const queueCheck = await this.page.evaluate(
-            (cNum: number, sNum: number, prevRailCount: number, preTapRailCount: number, preTapClassName: string, abId: string) => {
-              const cjs = (window as any).createjs;
-              if (cjs?.Tween?.tick) cjs.Tween.tick(800, false);
+            (cNum: number, sNum: number, prevRailCount: number, preTapRailCount: number, preTapClassName: string, abId: string, allowSpeedup: boolean, tickMs: number) => {
+              if (allowSpeedup) {
+                const cjs = (window as any).createjs;
+                if (cjs?.Tween?.tick) cjs.Tween.tick(tickMs, false);
+              }
 
               const stage = (window as any).stage;
               const gStatus = stage?.gGameStatus;
@@ -1270,7 +1355,9 @@ export class CombatExecutionService {
             baselineRailCount,
             pressResult.preRailCount || 0,
             pressResult.preClassName || '|',
-            lastAbilityId
+            lastAbilityId,
+            queueAnimCfg.enabled,
+            Math.round(800 * queueAnimCfg.tickScale)
           ).catch(() => ({ confirmed: false, inRail: false, currentRailCount: 0 }));
 
           if (queueCheck.confirmed) {
@@ -1339,11 +1426,14 @@ export class CombatExecutionService {
           netRequestSentAt > 0 &&
           Date.now() - netRequestSentAt >= (isTurbo ? 3200 : 4500);
         const needsReTap = (!netRequestSent || requestStalled) && Date.now() - lastReTapAt >= nextReTapIntervalMs;
+        const waitAnimCfg = getAnimationSpeedupSettings();
         const tickState = await this.page.evaluate(
-          (cNum: number, sNum: number, tChar: number | undefined, allowReTap: boolean) => {
-            const cjs = (window as any).createjs;
-            if (cjs?.Tween?.tick) {
-              cjs.Tween.tick(1500, false);
+          (cNum: number, sNum: number, tChar: number | undefined, allowReTap: boolean, allowSpeedup: boolean, tickMs: number) => {
+            if (allowSpeedup) {
+              const cjs = (window as any).createjs;
+              if (cjs?.Tween?.tick) {
+                cjs.Tween.tick(tickMs, false);
+              }
             }
 
             const $ = (window as any).$ || (window as any).Zepto;
@@ -1438,7 +1528,9 @@ export class CombatExecutionService {
           char,
           skill,
           step.targetCharacter,
-          needsReTap
+          needsReTap,
+          waitAnimCfg.enabled,
+          Math.round(1500 * waitAnimCfg.tickScale)
         ).catch(() => ({ reTapped: false, transitionedToCooldown: false }));
 
         if (tickState.transitionedToCooldown) {
@@ -1504,10 +1596,13 @@ export class CombatExecutionService {
       const settleStart = Date.now();
 
       while (Date.now() - settleStart < settleTimeoutMs) {
-        const settled = await this.page.evaluate(() => {
-          const cjs = (window as any).createjs;
-          if (cjs?.Tween?.tick) {
-            cjs.Tween.tick(1500, false);
+        const settleAnimCfg = getAnimationSpeedupSettings();
+        const settled = await this.page.evaluate((allowSpeedup: boolean, tickMs: number) => {
+          if (allowSpeedup) {
+            const cjs = (window as any).createjs;
+            if (cjs?.Tween?.tick) {
+              cjs.Tween.tick(tickMs, false);
+            }
           }
           const stage = (window as any).stage;
           const pJsn = stage?.pJsnData;
@@ -1517,7 +1612,7 @@ export class CombatExecutionService {
           const bossDead = firstBoss && firstBoss.hp !== undefined && Number(firstBoss.hp) <= 0;
           const inputUnlocked = !gStatus?.lock && !gStatus?.btn_lock && !gStatus?.attacking && !gStatus?.ability_turn;
           return Boolean(isDefeated || bossDead || inputUnlocked);
-        }).catch(() => true);
+        }, settleAnimCfg.enabled, Math.round(1500 * settleAnimCfg.tickScale)).catch(() => true);
 
         if (settled) break;
         const settlePollMs = sampleHumanDelayMs(isTurbo ? 38 : 52, 0.22, { minMs: 24, maxMs: 80 });
@@ -1626,11 +1721,11 @@ export class CombatExecutionService {
       const stage = (window as any).stage;
       const gStatus = stage?.gGameStatus;
       if (gStatus && (gStatus.summon_enable === 0 || gStatus.summon_enable === false)) {
-        return { found: true, isReady: false, recast: 'turn_limit', name: '', resolvedSlot: targetSlot };
+        return { found: true, isReady: false, recast: 'turn_limit', name: '', summonId: '', resolvedSlot: targetSlot };
       }
       const summonBtn = document.querySelector('.btn-command-summon') as HTMLElement;
-      if (summonBtn && summonBtn.classList.contains(' summon-off')) {
-        return { found: true, isReady: false, recast: 'turn_limit', name: '', resolvedSlot: targetSlot };
+      if (summonBtn && summonBtn.classList.contains('summon-off')) {
+        return { found: true, isReady: false, recast: 'turn_limit', name: '', summonId: '', resolvedSlot: targetSlot };
       }
       const rawSummons = gStatus?.summon || stage?.pJsnData?.summon;
       let resolvedSlot = targetSlot;
@@ -1653,12 +1748,18 @@ export class CombatExecutionService {
         if (s) {
           const recast = String(s.recast ?? '');
           const isReady = (recast === '0' || recast === '') && s.available_flag !== 0 && s.available_flag !== false;
-          return { found: true, isReady, recast, name: s.name || '', resolvedSlot };
+          return { found: true, isReady, recast, name: s.name || '', summonId: String(s.id || ''), resolvedSlot };
         }
       }
 
-      // Fallback O(1) DOM attribute check (works even while summon tray is closed; GBF .lis-summon uses 1-based pos="1..6")
-      const domEl = (document.querySelector(`.lis-summon[pos="${resolvedSlot}"]`) || document.querySelector(`.lis-summon:nth-child(${resolvedSlot})`)) as HTMLElement;
+      // Fallback O(1) DOM attribute check (GBF .lis-summon uses 1-based pos="1..6"; never use :nth-child because .prt-list-top is child #1!)
+      const allDomSummons = Array.from(document.querySelectorAll('.prt-summon-list .lis-summon, .lis-summon')) as HTMLElement[];
+      const domEl = (
+        (resolvedSlot === 6
+          ? document.querySelector('.lis-summon.supporter, .lis-summon[pos="6"]')
+          : document.querySelector(`.lis-summon[pos="${resolvedSlot}"]`)) ||
+        allDomSummons[resolvedSlot - 1]
+      ) as HTMLElement | null;
       if (domEl) {
         const recastAttr = domEl.getAttribute('summon-recast') || domEl.getAttribute('recast') || '';
         const summonName = domEl.getAttribute('summon-name') || '';
@@ -1669,12 +1770,12 @@ export class CombatExecutionService {
           (recastAttr !== '' && recastAttr !== '0');
         const isAvailable = domEl.classList.contains('btn-summon-available') || domEl.classList.contains('on');
         if (isUnavailable && !isAvailable) {
-          return { found: true, isReady: false, recast: recastAttr || 'unavailable', name: summonName, resolvedSlot };
+          return { found: true, isReady: false, recast: recastAttr || 'unavailable', name: summonName, summonId: '', resolvedSlot };
         }
       }
 
-      return { found: false, isReady: null, recast: '', name: '', resolvedSlot: targetSlot };
-    }, slot, targetName).catch(() => ({ found: false, isReady: null, recast: '', name: '', resolvedSlot: slot }));
+      return { found: false, isReady: null, recast: '', name: '', summonId: '', resolvedSlot: targetSlot };
+    }, slot, targetName).catch(() => ({ found: false, isReady: null, recast: '', name: '', summonId: '', resolvedSlot: slot }));
 
     if (jsSummonCheck.resolvedSlot && jsSummonCheck.resolvedSlot !== slot) {
       slot = jsSummonCheck.resolvedSlot;
@@ -1712,13 +1813,17 @@ export class CombatExecutionService {
         await this.deps.combatResolution.dismissCombatDrawersAndPopups();
       }
 
-      // 2. Open summon tray if not already open
-      let isSummonOpen = await this.page.evaluate((targetSlot: number) => {
-        const slotEl = (document.querySelector(`.lis-summon[pos="${targetSlot}"]`) || document.querySelector('.lis-summon')) as HTMLElement;
-        const tray = document.querySelector('.prt-command-summon') as HTMLElement;
-        const trayVisible = !!(tray && tray.classList.contains('summon-on') && tray.offsetParent !== null);
-        return trayVisible || !!(slotEl && slotEl.offsetParent !== null && slotEl.offsetWidth > 0);
-      }, slot).catch(() => false);
+      // 2. Open summon tray if not already fanned out (when closed/stacked, pos="2" is only ~5px right of pos="1")
+      let isSummonOpen = await this.page.evaluate(() => {
+        const c1 = document.querySelector('.lis-summon[pos="1"]') as HTMLElement | null;
+        const c2 = document.querySelector('.lis-summon[pos="2"]') as HTMLElement | null;
+        if (c1 && c2) {
+          const r1 = c1.getBoundingClientRect();
+          const r2 = c2.getBoundingClientRect();
+          return r1.width > 0 && r2.width > 0 && (r2.left - r1.left) >= 35;
+        }
+        return !!document.querySelector('.prt-command-summon.summon-on, .btn-command-summon.summon-on');
+      }).catch(() => false);
 
       if (!isSummonOpen) {
         for (let openTry = 1; openTry <= 3 && !isSummonOpen; openTry++) {
@@ -1753,20 +1858,35 @@ export class CombatExecutionService {
             }).catch(() => null);
           }
 
-          isSummonOpen = await this.page.waitForFunction((targetSlot: number) => {
-            const slotEl = (document.querySelector(`.lis-summon[pos="${targetSlot}"]`) || document.querySelector('.lis-summon')) as HTMLElement;
-            const tray = document.querySelector('.prt-command-summon') as HTMLElement;
-            return !!(slotEl && slotEl.offsetParent !== null && slotEl.offsetWidth > 0) || !!(tray && tray.classList.contains('summon-on'));
-          }, { timeout: isTurbo ? 700 : 1200 }, slot).then(() => true).catch(() => false);
+          isSummonOpen = await this.page.waitForFunction(() => {
+            const c1 = document.querySelector('.lis-summon[pos="1"]') as HTMLElement | null;
+            const c2 = document.querySelector('.lis-summon[pos="2"]') as HTMLElement | null;
+            if (c1 && c2) {
+              const r1 = c1.getBoundingClientRect();
+              const r2 = c2.getBoundingClientRect();
+              return r1.width > 0 && r2.width > 0 && (r2.left - r1.left) >= 35;
+            }
+            return !!document.querySelector('.prt-command-summon.summon-on, .btn-command-summon.summon-on');
+          }, { timeout: isTurbo ? 700 : 1400 }).then(() => true).catch(() => false);
+        }
+        // Let the summon tray slide-in transition finish and prevent horizontal viewport shift
+        if (isSummonOpen) {
+          await new Promise(r => setTimeout(r, isTurbo ? 180 : 320));
+          await this.page.evaluate(() => {
+            if (window.scrollX !== 0) window.scrollTo(0, window.scrollY);
+          }).catch(() => null);
         }
       }
 
-      // 3. Locate target summon slot button (in GBF .prt-summon-list, pos is 1-indexed: slot 1..5 is pos="1..5", slot 6 is supporter)
-      const combinedSummonSelector = slot === 6
-        ? `.lis-summon.supporter, .lis-summon[pos="6"], .lis-summon[pos="supporter"], .btn-summon-use[pos="6"], .lis-summon:nth-child(6), .lis-summon.summon-6`
-        : `.lis-summon[pos="${slot}"], .btn-summon-use[pos="${slot}"], .lis-summon:nth-child(${slot}), .lis-summon.summon-${slot}`;
+      // 3. Locate EXACT target summon slot button.
+      // CRITICAL: NEVER include `.lis-summon:nth-child(N)` in a comma-separated querySelector!
+      // In GBF's `.prt-summon-list`, child #1 is `.prt-list-top`, so `.lis-summon[pos="1"]` IS `:nth-child(2)`!
+      // A comma selector `.lis-summon[pos="2"], .lis-summon:nth-child(2)` matches DOM-order first and ALWAYS returns pos="1"!
+      const exactSummonSelector = slot === 6
+        ? `.lis-summon.supporter, .lis-summon[pos="6"], .lis-summon[pos="supporter"], .btn-summon-use[pos="6"], .lis-summon.summon-6`
+        : `.lis-summon[pos="${slot}"], .btn-summon-use[pos="${slot}"], .lis-summon.summon-${slot}`;
 
-      let summonSlot: any = await this.page.waitForSelector(combinedSummonSelector, { visible: true, timeout: isTurbo ? 900 : 1800 }).catch(() => null);
+      let summonSlot: any = await this.page.waitForSelector(exactSummonSelector, { visible: true, timeout: isTurbo ? 900 : 1800 }).catch(() => null);
       if (!summonSlot) {
         const allSummonCards = await this.page.$$('.prt-summon-list .lis-summon, .lis-summon').catch(() => []);
         if (allSummonCards.length >= slot) {
@@ -1806,17 +1926,102 @@ export class CombatExecutionService {
         const targetNet = step.waitForNetwork || 'summon_result.json';
         const netPromise = this.deps.combatResolution.waitForNetworkResponseAndPayload(targetNet, isTurbo ? 2500 : 4500);
 
-        await humanizedClick(this.page, summonSlot).catch(() => null);
-        await new Promise(r => setTimeout(r, isTurbo ? 140 : 220));
-        await summonSlot.evaluate((el: any) => {
-          const pop = document.querySelector('.pop-summon-detail, .pop-usual.pop-show, #pop .btn-usual-ok') as HTMLElement;
-          if (pop && pop.offsetParent !== null) return;
-          const $ = (window as any).$ || (window as any).Zepto;
-          if ($) $(el).trigger('tap');
-          else el.click();
-        }).catch(() => null);
+        // Tap the exact summon card by summon-id / img src / pos attribute directly in DOM
+        const tappedCardInfo = await this.page.evaluate(
+          (targetSlot: number, sumId: string) => {
+            const allCards = Array.from(document.querySelectorAll('.prt-summon-list .lis-summon, .lis-summon')) as HTMLElement[];
+            let card: HTMLElement | null = null;
+            if (targetSlot === 6) {
+              card =
+                (document.querySelector('.lis-summon.supporter, .lis-summon[pos="6"], .lis-summon[pos="supporter"]') as HTMLElement | null) ||
+                allCards[5] ||
+                null;
+            } else {
+              if (sumId) {
+                card =
+                  allCards.find(
+                    el =>
+                      el.getAttribute?.('summon-id') === sumId ||
+                      Boolean(el.querySelector?.('img')?.getAttribute('src')?.includes(sumId))
+                  ) || null;
+              }
+              if (!card) {
+                card =
+                  (document.querySelector(`.lis-summon[pos="${targetSlot}"]`) as HTMLElement | null) ||
+                  allCards[targetSlot - 1] ||
+                  null;
+              }
+            }
+            if (!card) return { tapped: false, pos: '', matchedById: false };
+            const $ = (window as any).$ || (window as any).Zepto;
+            if ($) $(card).trigger('tap');
+            else card.click();
+            return {
+              tapped: true,
+              pos: card.getAttribute('pos') || '',
+              matchedById: Boolean(sumId && (card.getAttribute('summon-id') === sumId || card.querySelector('img')?.getAttribute('src')?.includes(sumId))),
+            };
+          },
+          slot,
+          jsSummonCheck.summonId || ''
+        ).catch(() => ({ tapped: false, pos: '', matchedById: false }));
 
-        // 4. Click Call confirmation button inside the summon detail popup (never bare .btn-summon-use which matches tray cards)
+        if (tappedCardInfo.tapped) {
+          console.log(`[Combat] 🔮 Selected summon card pos=${tappedCardInfo.pos || slot}${tappedCardInfo.matchedById ? ' (ID matched)' : ''}${summonDisplayName ? ` -> "${summonDisplayName}"` : ''}`);
+        }
+        await new Promise(r => setTimeout(r, isTurbo ? 160 : 260));
+
+        // Fallback to real click ONLY if Zepto tap did not open the summon detail popup (check rect/display, NOT offsetParent which is null for position:fixed)
+        const popupOpenedByTap = await this.page.evaluate(() => {
+          const pop = (
+            document.querySelector('.pop-summon-detail') ||
+            document.querySelector('.pop-usual.pop-show') ||
+            document.querySelector('#pop .btn-usual-ok.btn-summon-use')
+          ) as HTMLElement | null;
+          if (!pop) return false;
+          const style = window.getComputedStyle(pop);
+          const rect = pop.getBoundingClientRect();
+          return style.display !== 'none' && style.visibility !== 'hidden' && rect.height > 0;
+        }).catch(() => false);
+        if (!popupOpenedByTap) {
+          await humanizedClick(this.page, summonSlot).catch(() => null);
+          await new Promise(r => setTimeout(r, isTurbo ? 140 : 220));
+        }
+
+        // 4. Verify the opened summon detail popup matches the intended summon before clicking Call/OK
+        if (summonDisplayName) {
+          const popupMismatch = await this.page.evaluate((expectedName: string) => {
+            const pop = (
+              document.querySelector('.pop-summon-detail') ||
+              document.querySelector('.pop-usual.pop-show')
+            ) as HTMLElement | null;
+            if (!pop) return null;
+            const style = window.getComputedStyle(pop);
+            if (style.display === 'none' || style.visibility === 'hidden' || pop.getBoundingClientRect().height <= 0) return null;
+            const txt = (pop.textContent || '').trim();
+            if (!txt) return null;
+            if (txt.toLowerCase().includes(expectedName.toLowerCase())) return null;
+            const titleEl = pop.querySelector('.txt-popup-header, .prt-summon-name, .txt-summon-name, .prt-popup-header');
+            return (titleEl?.textContent || txt.slice(0, 60)).trim() || 'unknown';
+          }, summonDisplayName).catch(() => null);
+
+          if (popupMismatch) {
+            console.warn(`[Enforcer] ⚠️ Summon popup mismatch! Expected "${summonDisplayName}" (slot ${slot}) but popup showed "${popupMismatch}". Cancelling...`);
+            await this.page.evaluate(() => {
+              const cancel = document.querySelector('.pop-summon-detail .btn-usual-cancel, .pop-usual.pop-show .btn-usual-cancel, #pop .btn-usual-cancel') as HTMLElement | null;
+              if (cancel) {
+                const $ = (window as any).$ || (window as any).Zepto;
+                if ($) $(cancel).trigger('tap');
+                else cancel.click();
+              }
+            }).catch(() => null);
+            await new Promise(r => setTimeout(r, 200));
+            if (summonAttempt < maxSummonAttempts) continue;
+            return false;
+          }
+        }
+
+        // 5. Click Call confirmation button inside the summon detail popup (never bare .btn-summon-use which matches tray cards)
         const okBtn = await this.page.waitForSelector(
           '.btn-usual-ok.btn-summon-use, .pop-summon-detail .btn-usual-ok, .pop-usual.pop-show .btn-usual-ok, #pop .btn-usual-ok, .btn-call, .se-summon-call',
           { visible: true, timeout: isTurbo ? 1200 : 2500 }
@@ -1883,10 +2088,13 @@ export class CombatExecutionService {
         const summonSettleStart = Date.now();
         const summonSettleTimeout = isTurbo ? 800 : 1800;
         while (Date.now() - summonSettleStart < summonSettleTimeout) {
-          const summonSettled = await this.page.evaluate(() => {
-            const cjs = (window as any).createjs;
-            if (cjs?.Tween?.tick) {
-              cjs.Tween.tick(1500, false);
+          const summonAnimCfg = getAnimationSpeedupSettings();
+          const summonSettled = await this.page.evaluate((allowSpeedup: boolean, tickMs: number) => {
+            if (allowSpeedup) {
+              const cjs = (window as any).createjs;
+              if (cjs?.Tween?.tick) {
+                cjs.Tween.tick(tickMs, false);
+              }
             }
             const pop = document.querySelector('.pop-summon-detail, .pop-usual.pop-show, .prt-popup-header .btn-close') as HTMLElement | null;
             if (pop && pop.offsetParent !== null) {
@@ -1899,7 +2107,7 @@ export class CombatExecutionService {
             const isDefeated = gStatus?.win || pJsn?.is_clear || pJsn?.finish;
             const inputUnlocked = !gStatus?.lock && !gStatus?.btn_lock && !gStatus?.attacking;
             return Boolean(isDefeated || inputUnlocked);
-          }).catch(() => true);
+          }, summonAnimCfg.enabled, Math.round(1500 * summonAnimCfg.tickScale)).catch(() => true);
 
           if (summonSettled) break;
           await new Promise(r => setTimeout(r, 45));
@@ -1971,15 +2179,125 @@ export class CombatExecutionService {
 
 
   /**
-   * Toggles Full Auto / Semi Auto.
+   * Toggles native GBF Full Auto / Semi Auto.
+   * When `step.timeoutMs > 10000` is provided, waits patiently until the battle concludes
+   * so native Full Auto can finish multi-turn fights (e.g. GW NM150) before `confirm_result`.
+   * When `step.reloadAfterAttack === true`, automatically refreshes (F5) right after each
+   * `normal_attack_result.json` network confirmation and re-enables Full Auto for the next turn.
    */
   public async handleAuto(step: WorkflowStep): Promise<boolean> {
-    const autoBtn = await this.page.waitForSelector('.btn-auto', { visible: true, timeout: 3000 }).catch(() => null);
-    if (autoBtn) {
-      await humanizedClick(this.page, autoBtn);
+    const clickFullAutoButton = async (): Promise<boolean> => {
+      await this.deps.combatResolution.dismissCombatDrawersAndPopups();
+      await this.deps.combatResolution.waitForCombatInputReady(4500);
+
+      const autoBtn = await this.page
+        .waitForSelector('.btn-auto', { visible: true, timeout: 6000 })
+        .catch(() => null);
+      if (!autoBtn) {
+        return await this.deps.combatResolution.isBattleEnded();
+      }
+
+      const alreadyOn = await this.page
+        .evaluate(() => {
+          const btn = document.querySelector('.btn-auto') as HTMLElement | null;
+          if (!btn) return false;
+          return btn.classList.contains('on') || btn.classList.contains('active');
+        })
+        .catch(() => false);
+
+      if (!alreadyOn) {
+        await humanizedClick(this.page, autoBtn).catch(() => null);
+      }
       return true;
+    };
+
+    const reloadAfterAttack = Boolean(step.reloadAfterAttack);
+    const postAttackDelayMs = step.delayAfterMs !== undefined ? Math.max(150, step.delayAfterMs) : 400;
+
+    let attackFiredCount = 0;
+    let reloadedForAttackCount = 0;
+    const onResponse = (res: any) => {
+      try {
+        if (res && typeof res.url === 'function' && res.url().includes('normal_attack_result.json') && res.status() === 200) {
+          attackFiredCount++;
+        }
+      } catch {}
+    };
+
+    if (reloadAfterAttack) {
+      this.page.on('response', onResponse);
     }
-    return false;
+
+    try {
+      const clicked = await clickFullAutoButton();
+      if (!clicked) return false;
+
+      const waitMs = step.timeoutMs && step.timeoutMs > 10000 ? step.timeoutMs : (reloadAfterAttack ? 600000 : 0);
+      if (waitMs > 0) {
+        const start = Date.now();
+        console.log(
+          `[Combat] 🤖 Native Full Auto enabled${reloadAfterAttack ? ' (FA Refresh ON: F5 after each Attack)' : ''}. Waiting for battle to conclude (max ${Math.round(waitMs / 1000)}s)...`
+        );
+
+        while (Date.now() - start < waitMs) {
+          if (this.ctx.state.stopRequested) return false;
+          if (this.ctx.template.stopOnCaptcha !== false) {
+            await this.ctx.sentinel.assertSafe();
+          }
+
+          if (await this.deps.combatResolution.isBattleEnded()) {
+            console.log(`[Combat] 🏆 Native Full Auto battle concluded in ${((Date.now() - start) / 1000).toFixed(1)}s!`);
+            return true;
+          }
+
+          const hash = await this.page.evaluate(() => window.location.hash).catch(() => '');
+          if (hash && !/^#(raid(_multi|_semi)?|battle)\/\d+/.test(hash) && !hash.includes('replicard/battle')) {
+            console.log(`[Combat] 🏆 Native Full Auto transitioned to ${hash} in ${((Date.now() - start) / 1000).toFixed(1)}s!`);
+            return true;
+          }
+
+          if (reloadAfterAttack && attackFiredCount > reloadedForAttackCount) {
+            reloadedForAttackCount = attackFiredCount;
+            console.log(`[Combat] 🔄 [FA Refresh] Attack #${reloadedForAttackCount} confirmed by server. Reloading (F5) in ${postAttackDelayMs}ms...`);
+            await new Promise(r => setTimeout(r, postAttackDelayMs));
+
+            await Promise.all([
+              this.page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 8000 }).catch(() => null),
+              this.page.evaluate(() => location.reload()).catch(() => null),
+            ]);
+
+            const mountResult = await this.deps.combatResolution.waitForBattleToMountOrResult(10000);
+            await this.deps.combatResolution.checkAndDismissProcessingTurnPopup();
+
+            if (mountResult === 'RESULT' || (await this.deps.combatResolution.isBattleEnded())) {
+              console.log(`[Combat] 🏆 Native Full Auto battle concluded after Refresh #${reloadedForAttackCount} (${((Date.now() - start) / 1000).toFixed(1)}s)!`);
+              return true;
+            }
+
+            const postReloadHash = await this.page.evaluate(() => window.location.hash).catch(() => '');
+            if (postReloadHash && !/^#(raid(_multi|_semi)?|battle)\/\d+/.test(postReloadHash) && !postReloadHash.includes('replicard/battle')) {
+              console.log(`[Combat] 🏆 Native Full Auto transitioned to ${postReloadHash} after Refresh #${reloadedForAttackCount}!`);
+              return true;
+            }
+
+            // Re-enable Full Auto on the reloaded turn
+            await clickFullAutoButton();
+            console.log(`[Combat] 🤖 [FA Refresh] Re-enabled Native Full Auto after Refresh #${reloadedForAttackCount}.`);
+            continue;
+          }
+
+          await this.deps.combatResolution.checkAndDismissProcessingTurnPopup();
+          await new Promise(r => setTimeout(r, reloadAfterAttack ? 400 : 1500));
+        }
+        console.warn(`[Combat] ⚠️ Native Full Auto wait timed out after ${Math.round(waitMs / 1000)}s.`);
+      }
+
+      return true;
+    } finally {
+      if (reloadAfterAttack) {
+        this.page.off('response', onResponse);
+      }
+    }
   }
 
   /**
@@ -2254,19 +2572,75 @@ export class CombatExecutionService {
       const selector = `.ability-character-num-${charNum}-${slot}`;
 
       if (activeDrawerChar !== charNum) {
+        // Close previously opened character drawer so the 4 character portraits become visible again
+        if (activeDrawerChar !== -1) {
+          await this.page.evaluate(() => {
+            const backBtn = document.querySelector('.btn-command-back.display-on, .btn-command-back') as HTMLElement | null;
+            if (backBtn && backBtn.offsetParent !== null && window.getComputedStyle(backBtn).display !== 'none') {
+              const $ = (window as any).$ || (window as any).Zepto;
+              if ($) $(backBtn).trigger('tap');
+              backBtn.click();
+            }
+          }).catch(() => null);
+          const prevCharIdx = charNum - 1;
+          const nextCharSelector = `.prt-command-chara[pos="${prevCharIdx}"] .btn-command-character, .lis-character${prevCharIdx}.btn-command-character, .lis-character${prevCharIdx}, div[pos="${prevCharIdx}"].btn-command-character, .btn-command-character[pos="${prevCharIdx}"]`;
+          if (typeof (this.page as any).waitForFunction === 'function') {
+            await this.page.waitForFunction((sel: string) => {
+              const el = document.querySelector(sel) as HTMLElement | null;
+              return !!(el && el.offsetParent !== null && window.getComputedStyle(el).display !== 'none');
+            }, { timeout: 1200 }, nextCharSelector).catch(() => null);
+          } else {
+            await new Promise(r => setTimeout(r, 120));
+          }
+        }
+
         const charIdx = charNum - 1;
         const charSelector = `.prt-command-chara[pos="${charIdx}"] .btn-command-character, .lis-character${charIdx}.btn-command-character, .lis-character${charIdx}, div[pos="${charIdx}"].btn-command-character, .btn-command-character[pos="${charIdx}"]`;
 
-        let opened = await this.page.evaluate((sel: string) => {
+        const openedInfo = await this.page.evaluate((sel: string) => {
           const el = document.querySelector(sel) as HTMLElement;
           if (el && el.offsetParent !== null) {
+            let rect: { x: number; y: number; ox: number; vw: number; vh: number } | null = null;
+            if (typeof el.getBoundingClientRect === 'function') {
+              const r = el.getBoundingClientRect();
+              if (r && r.width > 0 && r.height > 0) {
+                const cx = r.left + r.width / 2;
+                const cy = r.top + r.height / 2;
+                const root = document.querySelector('#wrapper, .contents, .cnt-raid') as HTMLElement | null;
+                const gr = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
+                const useRoot = Boolean(gr && gr.width >= 240 && cx >= gr.left - 8 && cx <= gr.right + 8);
+                rect = {
+                  x: cx,
+                  y: cy,
+                  ox: useRoot ? Math.max(0, gr!.left) : 0,
+                  vw: useRoot ? Math.min(gr!.width, window.innerWidth || gr!.width) : (window.innerWidth || 600),
+                  vh: window.innerHeight || 960,
+                };
+              }
+            }
             const $ = (window as any).$ || (window as any).Zepto;
             if ($) $(el).trigger('tap');
             el.click();
-            return true;
+            return { opened: true, rect };
           }
-          return false;
-        }, charSelector).catch(() => false);
+          return { opened: false, rect: null as any };
+        }, charSelector).catch(() => ({ opened: false, rect: null as any }));
+        let opened = Boolean(openedInfo.opened);
+        if (opened) {
+          if (openedInfo.rect) {
+            emitClickTelemetry({
+              m: 'dom',
+              x: Number(openedInfo.rect.x.toFixed(1)),
+              y: Number(openedInfo.rect.y.toFixed(1)),
+              ox: Number(openedInfo.rect.ox.toFixed(1)),
+              oy: 0,
+              vw: Math.round(openedInfo.rect.vw),
+              vh: Math.round(openedInfo.rect.vh),
+            });
+          } else {
+            emitClickTelemetry({ m: 'dom' });
+          }
+        }
 
         if (!opened) {
           const charBtn = await this.page.$(charSelector);
@@ -2289,18 +2663,51 @@ export class CombatExecutionService {
 
       const netPromise = this.deps.combatResolution.waitForNetworkResponse('ability_result.json', 3500);
       const skillEl = await this.page.$(selector).catch(() => null);
-      const clicked = await this.page.evaluate((sel: string) => {
+      const clickInfo = await this.page.evaluate((sel: string) => {
         const btn = document.querySelector(sel) as HTMLElement;
-        if (!btn || btn.offsetParent === null) return false;
-        if (btn.classList.contains('btn-ability-unavailable') || btn.classList.contains('btn-ability-off')) return false;
+        if (!btn || btn.offsetParent === null) return { clicked: false, rect: null as any };
+        if (btn.classList.contains('btn-ability-unavailable') || btn.classList.contains('btn-ability-off')) return { clicked: false, rect: null as any };
+
+        let rect: { x: number; y: number; ox: number; vw: number; vh: number } | null = null;
+        if (typeof btn.getBoundingClientRect === 'function') {
+          const r = btn.getBoundingClientRect();
+          if (r && r.width > 0 && r.height > 0) {
+            const cx = r.left + r.width / 2;
+            const cy = r.top + r.height / 2;
+            const root = document.querySelector('#wrapper, .contents, .cnt-raid') as HTMLElement | null;
+            const gr = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
+            const useRoot = Boolean(gr && gr.width >= 240 && cx >= gr.left - 8 && cx <= gr.right + 8);
+            rect = {
+              x: cx,
+              y: cy,
+              ox: useRoot ? Math.max(0, gr!.left) : 0,
+              vw: useRoot ? Math.min(gr!.width, window.innerWidth || gr!.width) : (window.innerWidth || 600),
+              vh: window.innerHeight || 960,
+            };
+          }
+        }
 
         const $ = (window as any).$ || (window as any).Zepto;
         if ($) $(btn).trigger('tap');
         btn.click();
-        return true;
-      }, selector).catch(() => false);
+        return { clicked: true, rect };
+      }, selector).catch(() => ({ clicked: false, rect: null as any }));
+      const clicked = Boolean(clickInfo.clicked);
 
       if (clicked) {
+        if (clickInfo.rect) {
+          emitClickTelemetry({
+            m: 'dom',
+            x: Number(clickInfo.rect.x.toFixed(1)),
+            y: Number(clickInfo.rect.y.toFixed(1)),
+            ox: Number(clickInfo.rect.ox.toFixed(1)),
+            oy: 0,
+            vw: Math.round(clickInfo.rect.vw),
+            vh: Math.round(clickInfo.rect.vh),
+          });
+        } else {
+          emitClickTelemetry({ m: 'dom' });
+        }
         console.log(`[Combat] [Turn ${turn}] Cast [${skill.category.toUpperCase()}] C${charNum}S${slot}${skill.abilityName ? ` ("${skill.abilityName}")` : ''}`);
 
         if (skill.requiresPick) {
@@ -2328,6 +2735,19 @@ export class CombatExecutionService {
           }).catch(() => null);
           await logNormalDelay(120, 0.1);
         }
+
+        // Confirm "Use Skill" popup (required for Purple Field skills & when Skill Check SKIP is OFF)
+        await new Promise(r => setTimeout(r, 150));
+        await this.page.evaluate(() => {
+          const ok = document.querySelector(
+            '.btn-usual-ok.btn-ability-use, .btn-usual-ok.se-ability-use, .pop-use-ability .btn-usual-ok, .pop-usual.pop-show .btn-usual-ok, #pop .pop-usual .btn-usual-ok, #pop .btn-usual-ok'
+          ) as HTMLElement | null;
+          if (ok && ok.offsetParent !== null && window.getComputedStyle(ok).display !== 'none') {
+            const $ = (window as any).$ || (window as any).Zepto;
+            if ($) $(ok).trigger('tap');
+            ok.click();
+          }
+        }).catch(() => null);
 
         await netPromise;
         await this.deps.combatResolution.waitForCombatInputReady(1200);
@@ -2507,14 +2927,17 @@ export class CombatExecutionService {
       );
 
       // Inspect READY overlay & combat button state before physical actuation
-      const preTapCheck = await this.page.evaluate((targetFps: number) => {
-        const cjs = (window as any).createjs;
-        if (cjs?.Ticker) {
-          cjs.Ticker.framerate = targetFps;
-          if (typeof cjs.Ticker.setInterval === 'function') cjs.Ticker.setInterval(1000 / targetFps);
-        }
-        if (cjs?.Tween?.tick) {
-          cjs.Tween.tick(1500, false);
+      const readyAnimCfg = getAnimationSpeedupSettings();
+      const preTapCheck = await this.page.evaluate((targetFps: number, allowSpeedup: boolean, tickMs: number) => {
+        if (allowSpeedup) {
+          const cjs = (window as any).createjs;
+          if (cjs?.Ticker) {
+            cjs.Ticker.framerate = targetFps;
+            if (typeof cjs.Ticker.setInterval === 'function') cjs.Ticker.setInterval(1000 / targetFps);
+          }
+          if (cjs?.Tween?.tick) {
+            cjs.Tween.tick(tickMs, false);
+          }
         }
         const readyEl = document.querySelector('.prt-ready, .cnt-ready, .prt-popup-ready, #ready, .prt-start') as HTMLElement | null;
         const hasVisibleReady = !!(readyEl && readyEl.offsetParent !== null && window.getComputedStyle(readyEl).display !== 'none');
@@ -2527,7 +2950,7 @@ export class CombatExecutionService {
           !atkEl.classList.contains('lock')
         );
         return { hasVisibleReady, atkAlreadyReady };
-      }, config.TICKER_FPS).catch(() => ({ hasVisibleReady: false, atkAlreadyReady: false }));
+      }, readyAnimCfg.tickerFps, readyAnimCfg.enabled, Math.round(1500 * readyAnimCfg.tickScale)).catch(() => ({ hasVisibleReady: false, atkAlreadyReady: false }));
 
       if (useHumanMotor && !config.isProduction) {
         await humanReactionDelay(isTurbo ? 25 : 70, 0.18);
@@ -2605,9 +3028,12 @@ export class CombatExecutionService {
 
           while (!turnResolved && !atkReady && Date.now() - loadWaitStart < loadTimeoutMs) {
             if (this.ctx.state.stopRequested) return false;
-            const loadCheck = await this.page.evaluate(() => {
-              const cjs = (window as any).createjs;
-              if (cjs?.Tween?.tick) cjs.Tween.tick(1500, false);
+            const loadAnimCfg = getAnimationSpeedupSettings();
+            const loadCheck = await this.page.evaluate((allowSpeedup: boolean, tickMs: number) => {
+              if (allowSpeedup) {
+                const cjs = (window as any).createjs;
+                if (cjs?.Tween?.tick) cjs.Tween.tick(tickMs, false);
+              }
 
               const back = document.querySelector('.btn-command-back.display-on') as HTMLElement | null;
               if (back && back.offsetWidth > 0 && window.getComputedStyle(back).display !== 'none') {
@@ -2630,7 +3056,7 @@ export class CombatExecutionService {
               }
               const isLocked = el.classList.contains('display-off') || el.classList.contains('lock');
               return { atkReady: !isLocked && !readyStillVisible, autoAttacking };
-            }).catch(() => ({ atkReady: false, autoAttacking: false }));
+            }, loadAnimCfg.enabled, Math.round(1500 * loadAnimCfg.tickScale)).catch(() => ({ atkReady: false, autoAttacking: false }));
 
             if (loadCheck.autoAttacking) {
               break;
@@ -2777,9 +3203,10 @@ export class CombatExecutionService {
         return true;
       }
 
-      const netPromise = this.deps.combatResolution.waitForNetworkResponseAndPayload(step.waitForNetwork || 'summon_result.json', 3500);
-      await humanizedClick(this.page, qBtn);
+      const netPromise = this.deps.combatResolution.waitForNetworkResponseAndPayload(step.waitForNetwork || 'summon_result.json', 4000);
+      await humanizedClick(this.page, qBtn).catch(() => null);
       await qBtn.evaluate((el: any) => {
+        if (window.scrollX !== 0) window.scrollTo(0, window.scrollY);
         const $ = (window as any).$ || (window as any).Zepto;
         if ($) $(el).trigger('tap');
         el.click();
@@ -2789,7 +3216,14 @@ export class CombatExecutionService {
       if (netRes.isPopupLockout && attempt < maxAttempts) {
         console.warn(`[Enforcer] 🔄 Server lockout popup on Quick Summon (attempt ${attempt}/${maxAttempts}); dismissing & retrying...`);
         await this.deps.combatResolution.checkAndDismissProcessingTurnPopup();
-        await new Promise(r => setTimeout(r, isTurbo ? 100 : 180));
+        await new Promise(r => setTimeout(r, isTurbo ? 150 : 300));
+        continue;
+      }
+
+      if (!netRes.resolved && attempt < maxAttempts) {
+        console.warn(`[Enforcer] ⏳ Quick Summon did not return summon_result.json (attempt ${attempt}/${maxAttempts}); waiting for previous summon animation & retrying...`);
+        await this.deps.combatResolution.waitForCombatInputReady(isTurbo ? 800 : 2500);
+        await new Promise(r => setTimeout(r, isTurbo ? 200 : 450));
         continue;
       }
 
@@ -2803,12 +3237,15 @@ export class CombatExecutionService {
         }
       }
 
-      await this.page.evaluate(() => {
-        const cjs = (window as any).createjs;
-        if (cjs?.Tween?.tick) {
-          cjs.Tween.tick(2000, false);
-        }
-      }).catch(() => null);
+      const qcAnimCfg = getAnimationSpeedupSettings();
+      if (qcAnimCfg.enabled) {
+        await this.page.evaluate((tickMs: number) => {
+          const cjs = (window as any).createjs;
+          if (cjs?.Tween?.tick) {
+            cjs.Tween.tick(tickMs, false);
+          }
+        }, Math.round(2000 * qcAnimCfg.tickScale)).catch(() => null);
+      }
 
       await this.deps.combatResolution.waitForCombatInputReady(isTurbo ? 400 : 2500);
       const postState = await this.stepMonitor.captureCombatSnapshot();
@@ -2902,10 +3339,13 @@ export class CombatExecutionService {
     const queueDrainTimeout = isTurbo ? 2500 : 6000;
     while (Date.now() - queueDrainStart < queueDrainTimeout) {
       if (this.ctx.state.stopRequested) return false;
-      const queueDrained = await this.page.evaluate(() => {
-        const cjs = (window as any).createjs;
-        if (cjs?.Tween?.tick) {
-          cjs.Tween.tick(1500, false);
+      const drainAnimCfg = getAnimationSpeedupSettings();
+      const queueDrained = await this.page.evaluate((allowSpeedup: boolean, tickMs: number) => {
+        if (allowSpeedup) {
+          const cjs = (window as any).createjs;
+          if (cjs?.Tween?.tick) {
+            cjs.Tween.tick(tickMs, false);
+          }
         }
         const stage = (window as any).stage;
         const gStatus = stage?.gGameStatus;
@@ -2919,7 +3359,7 @@ export class CombatExecutionService {
         const railCount = Math.max(railItems ? railItems.length : 0, queueArr.length);
         const isBusy = Boolean(gStatus?.lock || gStatus?.btn_lock || gStatus?.attacking || gStatus?.ability_turn || railCount > 0);
         return !isBusy;
-      }).catch(() => true);
+      }, drainAnimCfg.enabled, Math.round(1500 * drainAnimCfg.tickScale)).catch(() => true);
 
       if (queueDrained) break;
       await new Promise(r => setTimeout(r, 50));
@@ -3000,6 +3440,7 @@ export class CombatExecutionService {
         atkBtn = await this.page.$('.btn-attack-start.display-on, .btn-attack-start').catch(() => null);
       }
 
+      let atkHybridTelemetry: { x: number; y: number; dx: number; dy: number } | null = null;
       if (this.ctx.template.humanMotor !== false) {
         if (
           atkBtn &&
@@ -3008,7 +3449,14 @@ export class CombatExecutionService {
         ) {
           const atkBox = await atkBtn.boundingBox().catch(() => null);
           if (atkBox && atkBox.width > 6 && atkBox.height > 6) {
-            await moveMouseSmoothly(this.page, sampleTargetCoordinate(atkBox)).catch(() => null);
+            const atkPt = sampleTargetCoordinate(atkBox);
+            await moveMouseSmoothly(this.page, atkPt).catch(() => null);
+            atkHybridTelemetry = {
+              x: atkPt.x,
+              y: atkPt.y,
+              dx: atkPt.x - (atkBox.x + atkBox.width / 2),
+              dy: atkPt.y - (atkBox.y + atkBox.height / 2),
+            };
           }
         }
         if (isTurbo) {
@@ -3024,16 +3472,63 @@ export class CombatExecutionService {
 
       let tapped = false;
       if (atkBtn) {
-        tapped = await atkBtn.evaluate((el: any) => {
-          if (!el || el.classList.contains('display-off')) return false;
+        const atkEval = await atkBtn.evaluate((el: any) => {
+          if (!el || el.classList.contains('display-off')) return { ok: false, rect: null as any };
+          let rect: { x: number; y: number; ox: number; vw: number; vh: number } | null = null;
+          if (typeof el.getBoundingClientRect === 'function') {
+            const r = el.getBoundingClientRect();
+            if (r && r.width > 0 && r.height > 0) {
+              const cx = r.left + r.width / 2;
+              const cy = r.top + r.height / 2;
+              const root = document.querySelector('#wrapper, .contents, .cnt-raid') as HTMLElement | null;
+              const gr = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
+              const useRoot = Boolean(gr && gr.width >= 240 && cx >= gr.left - 8 && cx <= gr.right + 8);
+              rect = {
+                x: cx,
+                y: cy,
+                ox: useRoot ? Math.max(0, gr!.left) : 0,
+                vw: useRoot ? Math.min(gr!.width, window.innerWidth || gr!.width) : (window.innerWidth || 600),
+                vh: window.innerHeight || 960,
+              };
+            }
+          }
           const $ = (window as any).$ || (window as any).Zepto;
           if ($) {
             $(el).trigger('tap');
           } else {
             el.click();
           }
-          return true;
-        }).catch(() => false);
+          return { ok: true, rect };
+        }).catch(() => ({ ok: false, rect: null as any }));
+        tapped = Boolean(atkEval.ok);
+
+        if (tapped) {
+          if (atkHybridTelemetry && atkEval.rect) {
+            emitClickTelemetry({
+              m: 'hybrid',
+              x: Number(atkHybridTelemetry.x.toFixed(1)),
+              y: Number(atkHybridTelemetry.y.toFixed(1)),
+              ox: Number(atkEval.rect.ox.toFixed(1)),
+              oy: 0,
+              vw: Math.round(atkEval.rect.vw),
+              vh: Math.round(atkEval.rect.vh),
+              dx: Number(atkHybridTelemetry.dx.toFixed(1)),
+              dy: Number(atkHybridTelemetry.dy.toFixed(1)),
+            });
+          } else if (atkEval.rect) {
+            emitClickTelemetry({
+              m: 'dom',
+              x: Number(atkEval.rect.x.toFixed(1)),
+              y: Number(atkEval.rect.y.toFixed(1)),
+              ox: Number(atkEval.rect.ox.toFixed(1)),
+              oy: 0,
+              vw: Math.round(atkEval.rect.vw),
+              vh: Math.round(atkEval.rect.vh),
+            });
+          } else {
+            emitClickTelemetry({ m: 'dom' });
+          }
+        }
 
         if (!tapped) {
           const box = await atkBtn.boundingBox().catch(() => null);
@@ -3355,16 +3850,19 @@ export class CombatExecutionService {
     }
 
     const isManual = this.isManualWorkflow();
-    await this.page.evaluate((manual: boolean, targetFps: number) => {
-      const cjs = (window as any).createjs;
-      if (cjs?.Ticker) {
-        cjs.Ticker.framerate = targetFps;
-        if (typeof cjs.Ticker.setInterval === 'function') {
-          cjs.Ticker.setInterval(1000 / targetFps);
+    const reloadAnimCfg = getAnimationSpeedupSettings();
+    await this.page.evaluate((manual: boolean, targetFps: number, allowSpeedup: boolean, tickMs: number) => {
+      if (allowSpeedup) {
+        const cjs = (window as any).createjs;
+        if (cjs?.Ticker) {
+          cjs.Ticker.framerate = targetFps;
+          if (typeof cjs.Ticker.setInterval === 'function') {
+            cjs.Ticker.setInterval(1000 / targetFps);
+          }
         }
-      }
-      if (cjs?.Tween?.tick) {
-        cjs.Tween.tick(2000, false);
+        if (cjs?.Tween?.tick) {
+          cjs.Tween.tick(tickMs, false);
+        }
       }
       const stage = (window as any).stage;
       const gStatus = stage?.gGameStatus;
@@ -3391,7 +3889,7 @@ export class CombatExecutionService {
         if ($) $(lockBtn).trigger('tap');
         lockBtn.click();
       }
-    }, isManual, config.TICKER_FPS).catch(() => null);
+    }, isManual, reloadAnimCfg.tickerFps, reloadAnimCfg.enabled, Math.round(2000 * reloadAnimCfg.tickScale)).catch(() => null);
 
     if (!isTurbo) await logNormalDelay(100, 0.1);
 

@@ -4,7 +4,7 @@ import { UniversalContext } from './types.js';
 import { MilestoneSweeperService } from './milestone-sweeper.service.js';
 import { CombatResolutionService } from './combat-resolution.service.js';
 import { ScreenDiagnosticService } from './screen-diagnostic.service.js';
-import { humanizedClick, logNormalDelay } from '../../human-motor.js';
+import { humanizedClick, emitClickTelemetry, logNormalDelay } from '../../human-motor.js';
 import { RaidEvaluator, RaidVelocityTracker, RaidCandidate, RaidEvaluationOptions, RaidEvaluatorStrategy } from '../raid-evaluator.js';
 import { discordPresence } from '../../relay/discord-presence.js';
 
@@ -450,24 +450,56 @@ export class QuestNavigationService {
           }
         }
 
-        if (matchedCard) {
+        const pickCard = (card: HTMLElement) => {
+          let rect: { x: number; y: number; ox: number; vw: number; vh: number } | null = null;
+          if (typeof card.getBoundingClientRect === 'function') {
+            const r = card.getBoundingClientRect();
+            if (r && r.width > 0 && r.height > 0) {
+              const cx = r.left + r.width / 2;
+              const cy = r.top + r.height / 2;
+              const root = document.querySelector('#wrapper, .contents') as HTMLElement | null;
+              const gr = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
+              const useRoot = Boolean(gr && gr.width >= 240 && cx >= gr.left - 8 && cx <= gr.right + 8);
+              rect = {
+                x: cx,
+                y: cy,
+                ox: useRoot ? Math.max(0, gr!.left) : 0,
+                vw: useRoot ? Math.min(gr!.width, window.innerWidth || gr!.width) : (window.innerWidth || 600),
+                vh: window.innerHeight || 960,
+              };
+            }
+          }
           const $ = (window as any).$ || (window as any).Zepto;
-          if ($) $(matchedCard).trigger('tap');
-          matchedCard.click();
-          return true;
+          if ($) $(card).trigger('tap');
+          card.click();
+          return { clicked: true, rect };
+        };
+
+        if (matchedCard) {
+          return pickCard(matchedCard);
         }
 
         if (visibleCards.length > 0) {
-          const first = visibleCards[0];
-          const $ = (window as any).$ || (window as any).Zepto;
-          if ($) $(first).trigger('tap');
-          first.click();
-          return true;
+          return pickCard(visibleCards[0]);
         }
-        return false;
-      }, this.ctx.template.supporterPriority || ['Hades', 'Bahamut', 'Zeus', 'Lucifer', 'Kaguya']).catch(() => false);
+        return { clicked: false, rect: null as any };
+      }, this.ctx.template.supporterPriority || ['Hades', 'Bahamut', 'Zeus', 'Lucifer', 'Kaguya']).catch(() => ({ clicked: false, rect: null as any }));
 
-      if (cardClicked) {
+      if (cardClicked && (cardClicked as any).clicked) {
+        const cRect = (cardClicked as any).rect;
+        if (cRect) {
+          emitClickTelemetry({
+            m: 'dom',
+            x: Number(cRect.x.toFixed(1)),
+            y: Number(cRect.y.toFixed(1)),
+            ox: Number(cRect.ox.toFixed(1)),
+            oy: 0,
+            vw: Math.round(cRect.vw),
+            vh: Math.round(cRect.vh),
+          });
+        } else {
+          emitClickTelemetry({ m: 'dom' });
+        }
         // Wait up to 3500ms for deck confirmation modal (.pop-deck or .btn-usual-ok.se-quest-start) to appear
         const okEl = await this.page.waitForSelector(
           '.pop-deck .btn-usual-ok, .prt-deck .btn-usual-ok, .btn-usual-ok.se-quest-start, .se-quest-start, .btn-usual-ok.btn-settle',

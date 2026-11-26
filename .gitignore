@@ -36,6 +36,9 @@ data/*-cookies.json
 data/.test-*
 data/.active-captcha-prompt.json
 data/bf-vps-monitor-state.json
+data/dashboard-account-settings.json
+data/dashboard-account-stats.json
+data/.stop-after-run-*.flag
 .test-*
 
 

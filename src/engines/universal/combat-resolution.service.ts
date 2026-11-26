@@ -2,7 +2,7 @@
 import { HTTPResponse, Page } from 'puppeteer-core';
 import { humanizedClick, logNormalDelay, sampleGaussian, sampleHumanDelayMs, getSpeedProfile } from '../../human-motor.js';
 import { UniversalContext } from './types.js';
-import { config } from '../../config.js';
+import { config, getAnimationSpeedupSettings } from '../../config.js';
 import { isSoloWorkflowTemplate } from '../../types/workflow.types.js';
 import { LootTrackerService } from '../../services/telemetry/loot-tracker.service.js';
 import { goldBarTracker } from '../../services/telemetry/gold-bar-tracker.service.js';
@@ -346,13 +346,16 @@ export class CombatResolutionService {
         await this.cancelFullAutoAndActionQueue();
       }
 
-      const isReady = await this.page.evaluate((manual: boolean, solo: boolean, targetFps: number, chargeAttackMode: 'off' | 'on' | 'preserve') => {
-        const cjs = (window as any).createjs;
-        if (cjs?.Ticker) {
-          cjs.Ticker.framerate = targetFps;
-          if (typeof cjs.Ticker.setInterval === 'function') cjs.Ticker.setInterval(1000 / targetFps);
+      const animCfg = getAnimationSpeedupSettings();
+      const isReady = await this.page.evaluate((manual: boolean, solo: boolean, targetFps: number, chargeAttackMode: 'off' | 'on' | 'preserve', allowSpeedup: boolean, tickMs: number) => {
+        if (allowSpeedup) {
+          const cjs = (window as any).createjs;
+          if (cjs?.Ticker) {
+            cjs.Ticker.framerate = targetFps;
+            if (typeof cjs.Ticker.setInterval === 'function') cjs.Ticker.setInterval(1000 / targetFps);
+          }
+          if (cjs?.Tween?.tick) cjs.Tween.tick(tickMs, false);
         }
-        if (cjs?.Tween?.tick) cjs.Tween.tick(2000, false);
 
         const stage = (window as any).stage;
         const pJsn = stage?.pJsnData;
@@ -426,7 +429,7 @@ export class CombatResolutionService {
         const isLocked = gStatus ? (Boolean(gStatus.lock) || Boolean(gStatus.btn_lock) || Boolean(gStatus.attacking)) : false;
 
         return (hasAtk || hasQs) && hasChar0 && !isLocked;
-      }, isManual, isSolo, config.TICKER_FPS, caMode).catch(() => false);
+      }, isManual, isSolo, animCfg.tickerFps, caMode, animCfg.enabled, Math.round(2000 * animCfg.tickScale)).catch(() => false);
 
       if (isReady) {
         if (!isTurbo) {
@@ -467,13 +470,16 @@ export class CombatResolutionService {
       if (this.ctx.state.stopRequested) return false;
       if (await this.isBattleEnded()) return true;
 
-      const isReady = await this.page.evaluate((targetFps: number) => {
-        const cjs = (window as any).createjs;
-        if (cjs?.Ticker) {
-          cjs.Ticker.framerate = targetFps;
-          if (typeof cjs.Ticker.setInterval === 'function') cjs.Ticker.setInterval(1000 / targetFps);
+      const animCfg = getAnimationSpeedupSettings();
+      const isReady = await this.page.evaluate((targetFps: number, allowSpeedup: boolean, tickMs: number) => {
+        if (allowSpeedup) {
+          const cjs = (window as any).createjs;
+          if (cjs?.Ticker) {
+            cjs.Ticker.framerate = targetFps;
+            if (typeof cjs.Ticker.setInterval === 'function') cjs.Ticker.setInterval(1000 / targetFps);
+          }
+          if (cjs?.Tween?.tick) cjs.Tween.tick(tickMs, false);
         }
-        if (cjs?.Tween?.tick) cjs.Tween.tick(2000, false);
 
         const atk = document.querySelector('.btn-attack-start') as HTMLElement;
         if (atk && atk.classList.contains('display-on') && !atk.classList.contains('lock') && !atk.classList.contains('display-off') && atk.offsetWidth > 0) {
@@ -493,7 +499,7 @@ export class CombatResolutionService {
         if (gStatus && !gStatus.lock && !gStatus.btn_lock && !gStatus.attacking) return true;
 
         return false;
-      }, config.TICKER_FPS).catch(() => false);
+      }, animCfg.tickerFps, animCfg.enabled, Math.round(2000 * animCfg.tickScale)).catch(() => false);
 
       if (isReady) return true;
       await new Promise(r => setTimeout(r, pollInterval));
@@ -638,13 +644,16 @@ export class CombatResolutionService {
         });
 
         if (check === 'MOUNTED') {
-          await this.page.evaluate((targetFps: number) => {
-            const cjs = (window as any).createjs;
-            if (cjs?.Ticker) {
-              cjs.Ticker.framerate = targetFps;
-              if (typeof cjs.Ticker.setInterval === 'function') cjs.Ticker.setInterval(1000 / targetFps);
-            }
-          }, config.TICKER_FPS).catch(() => null);
+          const animCfg = getAnimationSpeedupSettings();
+          if (animCfg.enabled) {
+            await this.page.evaluate((targetFps: number) => {
+              const cjs = (window as any).createjs;
+              if (cjs?.Ticker) {
+                cjs.Ticker.framerate = targetFps;
+                if (typeof cjs.Ticker.setInterval === 'function') cjs.Ticker.setInterval(1000 / targetFps);
+              }
+            }, animCfg.tickerFps).catch(() => null);
+          }
           if (!isTurbo) await logNormalDelay(150, 0.1);
           return true;
         }
@@ -945,10 +954,13 @@ export class CombatResolutionService {
 
   public async dismissCombatDrawersAndPopups(): Promise<boolean> {
     try {
-      return await this.page.evaluate(() => {
+      const animCfg = getAnimationSpeedupSettings();
+      return await this.page.evaluate((allowSpeedup: boolean, tickMs: number) => {
         let acted = false;
-        const cjs = (window as any).createjs;
-        if (cjs?.Tween?.tick) cjs.Tween.tick(1500, false);
+        if (allowSpeedup) {
+          const cjs = (window as any).createjs;
+          if (cjs?.Tween?.tick) cjs.Tween.tick(tickMs, false);
+        }
 
         // Close quest-launch confirmation modals strictly via Close/Cancel
         const closeOnlyBtns = Array.from(document.querySelectorAll(
@@ -983,7 +995,7 @@ export class CombatResolutionService {
           acted = true;
         }
         return acted;
-      });
+      }, animCfg.enabled, Math.round(1500 * animCfg.tickScale));
     } catch {
       return false;
     }

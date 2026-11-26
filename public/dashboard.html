@@ -1,0 +1,3421 @@
+<!DOCTYPE html>
+<html lang="id" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GBF Control Panel</title>
+  <style>
+    :root {
+      --bg-canvas: #f4f1ea;
+      --bg-surface: #ffffff;
+      --bg-subtle: #ebe6db;
+      --bg-log: #181a1f;
+      --text-primary: #1c1917;
+      --text-secondary: #4a4540;
+      --text-log: #e7e9ee;
+      --text-log-muted: #9ca3af;
+      --border-strong: #9c9488;
+      --border-subtle: #d6cfc2;
+      --accent: #1d4ed8;
+      --accent-hover: #1e40af;
+      --accent-text: #ffffff;
+      --danger: #b91c1c;
+      --danger-hover: #991b1b;
+      --danger-text: #ffffff;
+      --success-bg: #dcfce7;
+      --success-text: #14532d;
+      --success-border: #15803d;
+      --warn-bg: #fef3c7;
+      --warn-text: #78350f;
+      --warn-border: #b45309;
+      --error-bg: #fee2e2;
+      --error-text: #7f1d1d;
+      --error-border: #b91c1c;
+      --focus-ring: #1d4ed8;
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --font-sans: "Segoe UI", system-ui, -apple-system, sans-serif;
+      --font-mono: Consolas, "Cascadia Mono", ui-monospace, monospace;
+    }
+
+    html[data-theme="dark"] {
+      --bg-canvas: #111318;
+      --bg-surface: #1b1f27;
+      --bg-subtle: #252b36;
+      --bg-log: #0d0f13;
+      --text-primary: #f3f4f6;
+      --text-secondary: #bcc3cf;
+      --text-log: #e7e9ee;
+      --text-log-muted: #9ca3af;
+      --border-strong: #6b7280;
+      --border-subtle: #333b4a;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-text: #ffffff;
+      --danger: #dc2626;
+      --danger-hover: #b91c1c;
+      --danger-text: #ffffff;
+      --success-bg: #14532d;
+      --success-text: #dcfce7;
+      --success-border: #4ade80;
+      --warn-bg: #451a03;
+      --warn-text: #fef3c7;
+      --warn-border: #f59e0b;
+      --error-bg: #450a0a;
+      --error-text: #fee2e2;
+      --error-border: #f87171;
+      --focus-ring: #60a5fa;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      font-size: 16px;
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background-color: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      line-height: 1.5;
+      overflow-x: hidden;
+    }
+
+    /* Base interactive affordance (R-39) */
+    button,
+    a[href],
+    select,
+    summary,
+    label[for],
+    input[type="checkbox"],
+    input[type="radio"],
+    input[type="range"] {
+      cursor: pointer;
+    }
+
+    button:disabled,
+    input:disabled,
+    select:disabled,
+    textarea:disabled {
+      cursor: not-allowed;
+      opacity: 0.55;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
+
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 0;
+      padding: 12px 16px;
+      background: var(--accent);
+      color: var(--accent-text);
+      font-weight: 600;
+      z-index: 1000;
+      text-decoration: none;
+    }
+    .skip-link:focus {
+      left: 12px;
+      top: 12px;
+    }
+
+    /* Header & Navigation */
+    .topbar {
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 12px 20px;
+    }
+
+    .topbar-inner {
+      max-width: 1440px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: clamp(1.125rem, 1.8vw, 1.35rem);
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .brand-sub {
+      font-size: 0.875rem;
+      color: var(--text-secondary);
+    }
+
+    .topbar-nav {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .nav-link {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      padding: 0 12px;
+      border-radius: var(--radius-sm);
+      color: var(--text-primary);
+      text-decoration: none;
+      font-size: 0.9rem;
+      font-weight: 500;
+      border: 1px solid transparent;
+    }
+    .nav-link:hover {
+      background: var(--bg-subtle);
+      border-color: var(--border-subtle);
+    }
+    .nav-link:active {
+      transform: translateY(1px);
+    }
+
+    /* Main Workspace Grid (3 responsive states) */
+    .shell {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 16px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 16px;
+    }
+
+    @media (min-width: 680px) {
+      .shell {
+        padding: 20px;
+        gap: 20px;
+      }
+      .controls-stack {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+        align-items: start;
+      }
+      .controls-stack > .panel-runner {
+        grid-column: 1 / -1;
+      }
+    }
+
+    @media (min-width: 1080px) {
+      .shell {
+        padding: 24px;
+        grid-template-columns: minmax(380px, 460px) minmax(0, 1fr);
+        align-items: start;
+      }
+      .controls-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+    }
+
+    .panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 18px;
+      min-width: 0;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .panel-header h2 {
+      margin: 0;
+      font-size: 1.05rem;
+      font-weight: 700;
+    }
+
+    .preview-header {
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .preview-header-left {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .preview-run-stats {
+      display: flex;
+      align-items: stretch;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-left: auto;
+    }
+
+    .preview-stat-chip {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 8px 12px;
+      min-width: 108px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 2px;
+    }
+
+    .preview-stat-label {
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .preview-stat-val {
+      font-size: 1rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.25;
+    }
+
+    .panel-desc {
+      margin: 0 0 14px;
+      font-size: 0.875rem;
+      color: var(--text-secondary);
+    }
+
+    /* Status Pill (real state only, text + border contrast) */
+    .status-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: var(--radius-sm);
+      font-size: 0.8125rem;
+      font-weight: 600;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+    }
+    .status-tag.running {
+      background: var(--success-bg);
+      color: var(--success-text);
+      border-color: var(--success-border);
+    }
+    .status-tag.warn {
+      background: var(--warn-bg);
+      color: var(--warn-text);
+      border-color: var(--warn-border);
+    }
+    .status-tag.error {
+      background: var(--error-bg);
+      color: var(--error-text);
+      border-color: var(--error-border);
+    }
+
+    /* Forms */
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 14px;
+      min-width: 0;
+    }
+
+    .field-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+
+    .field-row .field {
+      margin-bottom: 0;
+    }
+
+    label {
+      font-size: 0.875rem;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .field-hint {
+      font-size: 0.8125rem;
+      color: var(--text-secondary);
+    }
+
+    input[type="text"],
+    input[type="number"],
+    input[type="search"],
+    input[type="datetime-local"],
+    select,
+    textarea {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 0.9375rem;
+    }
+
+    input[type="range"] {
+      width: 100%;
+      min-height: 44px;
+      accent-color: var(--accent);
+    }
+
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 44px;
+      padding: 6px 10px;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      margin-bottom: 10px;
+    }
+
+    .check-row input[type="checkbox"] {
+      width: 20px;
+      height: 20px;
+      flex-shrink: 0;
+      accent-color: var(--accent);
+    }
+
+    .check-row label {
+      font-weight: 500;
+      flex: 1;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 44px;
+      padding: 10px 16px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 0.9375rem;
+      font-weight: 600;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+    .btn:hover:not(:disabled) {
+      background: var(--bg-subtle);
+    }
+    .btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-text);
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    .btn-danger {
+      background: var(--danger);
+      border-color: var(--danger);
+      color: var(--danger-text);
+    }
+    .btn-danger:hover:not(:disabled) {
+      background: var(--danger-hover);
+      border-color: var(--danger-hover);
+    }
+
+    .btn-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .btn-group .btn-grow {
+      flex: 1 1 160px;
+    }
+
+    .template-meta {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-subtle);
+      font-size: 0.84rem;
+      color: var(--text-secondary);
+      margin-bottom: 14px;
+      word-break: break-word;
+    }
+
+    .template-meta strong {
+      color: var(--text-primary);
+    }
+
+    /* Accounts list */
+    .account-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 10px 12px;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      margin-bottom: 8px;
+      cursor: pointer;
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      transition: border-color 120ms ease, background-color 120ms ease;
+    }
+
+    .account-item:hover {
+      background: var(--bg-subtle);
+      border-color: var(--border-strong);
+    }
+
+    .account-item.selected {
+      background: var(--bg-subtle);
+      border-color: var(--accent);
+      box-shadow: inset 3px 0 0 var(--accent);
+    }
+
+    .account-badges {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .account-info {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .account-name {
+      font-weight: 700;
+      font-size: 0.9375rem;
+    }
+
+    .account-detail {
+      font-size: 0.8125rem;
+      color: var(--text-secondary);
+    }
+
+    /* Feedback banners */
+    .notice {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      font-size: 0.875rem;
+      margin-top: 12px;
+    }
+    .notice.success {
+      background: var(--success-bg);
+      color: var(--success-text);
+      border-color: var(--success-border);
+    }
+    .notice.error {
+      background: var(--error-bg);
+      color: var(--error-text);
+      border-color: var(--error-border);
+    }
+    .notice.warn {
+      background: var(--warn-bg);
+      color: var(--warn-text);
+      border-color: var(--warn-border);
+    }
+    .hidden {
+      display: none !important;
+    }
+
+    /* Right column: Monitor & Live Console */
+    .monitor-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      min-width: 0;
+    }
+
+    .live-summary {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .metric-box {
+      padding: 10px 12px;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      min-width: 0;
+    }
+
+    .metric-label {
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+      font-weight: 600;
+      display: block;
+    }
+
+    .metric-value {
+      font-size: 1rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      word-break: break-word;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .metric-sub {
+      font-size: 0.75rem;
+      color: var(--text-secondary);
+      display: block;
+      margin-top: 2px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .clickmap-section {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .clickmap-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+
+    .clickmap-title {
+      font-size: 0.9rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      margin: 0;
+    }
+
+    .clickmap-summary {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    @media (max-width: 520px) {
+      .clickmap-summary {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .clickmap-canvases {
+      display: grid;
+      grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+      gap: 10px;
+      align-items: start;
+    }
+
+    @media (max-width: 520px) {
+      .clickmap-canvases {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .clickmap-card {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .clickmap-card-title {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+      text-align: center;
+    }
+
+    .clickmap-canvas {
+      display: block;
+      max-width: 100%;
+      height: auto;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: #0f172a;
+    }
+
+    .clickmap-legend {
+      width: 100%;
+      margin-top: 2px;
+    }
+
+    .clickmap-legend-bar {
+      height: 8px;
+      border-radius: 999px;
+      background: linear-gradient(90deg, rgba(56, 189, 248, 0.45) 0%, #22d3ee 35%, #facc15 70%, #ef4444 100%);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .clickmap-legend-labels {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.7rem;
+      color: var(--text-secondary);
+      margin-top: 3px;
+    }
+
+    .log-box {
+      background: var(--bg-log);
+      color: var(--text-log);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 12px;
+      height: 460px;
+      overflow-y: auto;
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    @media (max-width: 679px) {
+      .log-box {
+        height: 320px;
+      }
+    }
+
+    .log-line {
+      margin: 0 0 2px;
+    }
+    .log-line.stderr {
+      color: #fca5a5;
+    }
+    .log-line.system {
+      color: #93c5fd;
+    }
+    .log-line.simple-ok {
+      color: #86efac;
+      font-weight: 600;
+    }
+    .log-line.simple-warn {
+      color: #fcd34d;
+    }
+    .log-time {
+      color: var(--text-log-muted);
+      margin-right: 8px;
+      user-select: none;
+    }
+
+    .log-empty {
+      color: var(--text-log-muted);
+      font-family: var(--font-sans);
+      font-size: 0.9rem;
+    }
+
+    /* Live Preview Panel */
+    .preview-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+
+    @media (min-width: 720px) {
+      .preview-layout {
+        grid-template-columns: minmax(260px, 380px) minmax(0, 1fr);
+      }
+    }
+
+    .preview-stage {
+      width: 100%;
+      max-width: 380px;
+      aspect-ratio: 600 / 960;
+      margin: 0 auto;
+      background: var(--bg-log);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .preview-img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      cursor: crosshair;
+    }
+
+    .preview-placeholder {
+      padding: 20px;
+      text-align: center;
+      color: var(--text-log-muted);
+      font-size: 0.875rem;
+      line-height: 1.5;
+    }
+
+    .preview-side {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .preview-url {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      color: var(--text-secondary);
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-subtle);
+      word-break: break-all;
+    }
+
+    .inline-input-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .inline-input-row input[type="text"] {
+      flex: 1 1 180px;
+    }
+
+    /* Quick Daily Actions */
+    .quick-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 10px;
+    }
+
+    /* Accessible Modal Dialog */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.65);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 900;
+    }
+
+    .modal-dialog {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      width: 100%;
+      max-width: 760px;
+      max-height: 90vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .modal-head h2 {
+      margin: 0;
+      font-size: 1.05rem;
+    }
+
+    .modal-body {
+      padding: 16px 18px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .modal-body textarea {
+      font-family: var(--font-mono);
+      font-size: 0.84rem;
+      min-height: 300px;
+      resize: vertical;
+    }
+
+    .modal-foot {
+      padding: 12px 18px;
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    footer {
+      max-width: 1440px;
+      margin: 8px auto 24px;
+      padding: 0 24px;
+      font-size: 0.8125rem;
+      color: var(--text-secondary);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Langsung ke konten utama</a>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1>GBF Control Panel</h1>
+        <span class="brand-sub">Panel kontrol lokal Granblue Fantasy</span>
+      </div>
+      <nav class="topbar-nav" aria-label="Navigasi panel">
+        <a class="nav-link" href="#runner-section">Workflow</a>
+        <a class="nav-link" href="#settings-section">Kecepatan</a>
+        <a class="nav-link" href="#preview-section">Preview</a>
+        <a class="nav-link" href="#monitor-section">Log Live</a>
+        <button type="button" class="btn" id="btn-theme-toggle" aria-pressed="false">Mode Gelap</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content" class="shell">
+    <!-- Left Column: Operational Controls -->
+    <div class="controls-stack">
+      <!-- Workflow Runner -->
+      <section id="runner-section" class="panel panel-runner" aria-labelledby="runner-heading">
+        <div class="panel-header">
+          <h2 id="runner-heading">Jalankan Workflow</h2>
+          <span class="status-tag" id="job-status-pill">Idle</span>
+        </div>
+
+        <form id="runner-form">
+          <div class="field-row">
+            <div class="field">
+              <label for="account-select">Akun</label>
+              <select id="account-select" name="accountId" required>
+                <option value="">Memuat daftar akun...</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="stop-mode-select">Mode Berhenti</label>
+              <select id="stop-mode-select" name="stopMode">
+                <option value="runs">Berdasarkan Jumlah Run</option>
+                <option value="duration">Berdasarkan Durasi (Menit)</option>
+                <option value="infinite">Tanpa Batas (Manual Stop)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field" id="field-runs-wrap">
+              <label for="runs-input">Jumlah Run (0 = tak hingga)</label>
+              <input type="number" id="runs-input" name="runs" min="0" max="5000" value="3" required>
+            </div>
+            <div class="field hidden" id="field-duration-wrap">
+              <label for="duration-input">Durasi (Menit)</label>
+              <input type="number" id="duration-input" name="durationMinutes" min="1" max="1440" value="30">
+            </div>
+            <div class="field hidden" id="field-infinite-wrap">
+              <label>Batas Eksekusi</label>
+              <div class="template-meta" style="margin-bottom: 0;">Jalan terus sampai klik Hentikan Bot, AP habis, atau muncul CAPTCHA.</div>
+            </div>
+            <div class="field">
+              <label for="schedule-toggle">Penjadwalan Mulai</label>
+              <div class="check-row" style="margin-bottom: 0;">
+                <input type="checkbox" id="schedule-toggle">
+                <label for="schedule-toggle">Mulai di waktu tertentu</label>
+              </div>
+            </div>
+          </div>
+
+          <div id="schedule-fields" class="field hidden">
+            <label for="schedule-time-input">Waktu Mulai (Tanggal dan Jam Lokal)</label>
+            <input type="datetime-local" id="schedule-time-input">
+            <span class="field-hint">Bot akan otomatis mulai pada waktu ini dengan pengaturan akun, template, jumlah run, dan durasi di atas.</span>
+          </div>
+
+          <div id="active-schedule-banner" class="notice warn hidden" role="status" aria-live="polite">
+            <div id="active-schedule-text"></div>
+            <div class="btn-group" style="margin-top: 8px;">
+              <button type="button" class="btn" id="btn-cancel-schedule">Batalkan Jadwal</button>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="category-filter">Kategori Template</label>
+              <select id="category-filter">
+                <option value="ALL">Semua Kategori</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="template-search">Cari Template</label>
+              <input type="search" id="template-search" placeholder="Ketik misal: nm90, pbhl, slime">
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="template-select">Template Workflow</label>
+            <select id="template-select" name="templateId" required>
+              <option value="">Memuat template...</option>
+            </select>
+          </div>
+
+          <div class="template-meta" id="template-meta">
+            Memuat detail template...
+          </div>
+
+          <div class="check-row" id="windowed-check-row">
+            <input type="checkbox" id="windowed-check" checked>
+            <label for="windowed-check" id="windowed-check-label">Tampilkan jendela Chrome (Windowed). Matikan untuk jalan diam-diam di background (Headless).</label>
+          </div>
+
+          <div class="btn-group">
+            <button type="submit" class="btn btn-primary btn-grow" id="btn-start">Jalankan Workflow</button>
+            <button type="button" class="btn btn-primary btn-grow hidden" id="btn-save-schedule">Simpan Jadwal</button>
+            <button type="button" class="btn btn-danger" id="btn-stop" disabled>Hentikan Bot</button>
+            <button type="button" class="btn" id="btn-edit-template">Edit JSON</button>
+          </div>
+        </form>
+
+        <div id="runner-notice" class="notice hidden" role="status" aria-live="polite"></div>
+      </section>
+
+      <!-- Speed & Animation Speedup Settings -->
+      <section id="settings-section" class="panel" aria-labelledby="settings-heading">
+        <div class="panel-header">
+          <h2 id="settings-heading">Kecepatan dan Animasi (.env)</h2>
+          <span class="status-tag" id="speedup-state-tag">Speed Normal</span>
+        </div>
+
+        <form id="settings-form">
+          <div class="field-row">
+            <div class="field">
+              <label for="speed-profile-select">Speed Profile</label>
+              <select id="speed-profile-select">
+                <option value="stealth">stealth (paling santai)</option>
+                <option value="fast">fast (seimbang)</option>
+                <option value="turbo">turbo (paling cepat)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="exec-mode-select">Execution Mode</label>
+              <select id="exec-mode-select">
+                <option value="hybrid">hybrid (mouse virtual acak)</option>
+                <option value="dom">dom (langsung tap DOM)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="check-row">
+            <input type="checkbox" id="anim-enabled-check">
+            <label for="anim-enabled-check">Aktifkan Animation Speedup (CreateJS Tween.tick dan Ticker FPS)</label>
+          </div>
+
+          <div class="field">
+            <label for="anim-scale-range">
+              Skala Kecepatan Tick: <span id="anim-scale-value">1.00x</span>
+            </label>
+            <input type="range" id="anim-scale-range" min="0.1" max="3.0" step="0.1" value="1.0">
+            <span class="field-hint">Aktif jika Animation Speedup dinyalakan. 0.3x = halus, 1.0x = standar repo, 2.0x = ekstra cepat.</span>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="ticker-fps-input">Ticker FPS (15-120)</label>
+              <input type="number" id="ticker-fps-input" min="15" max="120" step="5" value="60">
+            </div>
+            <div class="field">
+              <label for="anim-unlock-check">Paksa Unlock Lock</label>
+              <div class="check-row" style="margin-bottom: 0;">
+                <input type="checkbox" id="anim-unlock-check">
+                <label for="anim-unlock-check">Unlock paksa (risiko lebih tinggi)</label>
+              </div>
+            </div>
+          </div>
+
+          <div class="check-row">
+            <input type="checkbox" id="cpu-diet-check">
+            <label for="cpu-diet-check">Mode Hemat CPU/RAM (Grafik Battle Minimal: pangkas sprite animasi, canvas ~1 FPS, blokir audio; tombol &amp; CAPTCHA tetap jelas)</label>
+          </div>
+
+          <div class="btn-group">
+            <button type="submit" class="btn btn-primary btn-grow" id="btn-save-settings">Simpan Pengaturan</button>
+          </div>
+        </form>
+
+        <div id="settings-notice" class="notice hidden" role="status" aria-live="polite"></div>
+      </section>
+
+      <!-- Accounts & Quick Actions -->
+      <section class="panel" aria-labelledby="accounts-heading">
+        <div class="panel-header">
+          <h2 id="accounts-heading">Status Akun dan Aksi Cepat</h2>
+          <button type="button" class="btn" id="btn-refresh-state">Muat Ulang</button>
+        </div>
+
+        <div id="accounts-list">
+          <p class="panel-desc">Memuat status akun...</p>
+        </div>
+
+        <div class="quick-grid" style="margin-top: 12px;">
+          <button type="button" class="btn" id="btn-run-daily">Jalankan Daily Pro Skip</button>
+          <button type="button" class="btn" id="btn-run-daily-host">Jalankan Daily Host</button>
+          <button type="button" class="btn" id="btn-standby">Standby Chrome (0% CPU)</button>
+          <button type="button" class="btn btn-danger" id="btn-close-chrome">Tutup Chrome Bot (Bebaskan RAM)</button>
+        </div>
+      </section>
+
+      <!-- Per-Account Lifetime & CAPTCHA Statistics -->
+      <section id="stats-section" class="panel" aria-labelledby="stats-heading">
+        <div class="panel-header">
+          <h2 id="stats-heading">Statistik Akun</h2>
+          <button type="button" class="btn" id="btn-reset-stats">Reset</button>
+        </div>
+
+        <div class="stats-grid" aria-label="Statistik penggunaan bot dan frekuensi CAPTCHA">
+          <div class="metric-box">
+            <span class="metric-label">Total Run Bot</span>
+            <span class="metric-value" id="stat-total-runs">0 run</span>
+            <span class="metric-sub" id="stat-total-sessions">0 sesi</span>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Total Waktu Aktif</span>
+            <span class="metric-value" id="stat-total-active">0m</span>
+            <span class="metric-sub" id="stat-last-run">Belum ada run</span>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Terkena CAPTCHA</span>
+            <span class="metric-value" id="stat-total-captchas">0 kali</span>
+            <span class="metric-sub" id="stat-last-captcha">Belum pernah</span>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Streak Aman Sekarang</span>
+            <span class="metric-value" id="stat-safe-streak">0 run</span>
+            <span class="metric-sub" id="stat-safe-streak-time">0m aktif sejak terakhir</span>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Frekuensi (per Run)</span>
+            <span class="metric-value" id="stat-captcha-per-run">Belum muncul</span>
+            <span class="metric-sub">Rata-rata jarak run</span>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Frekuensi (Jam Aktif)</span>
+            <span class="metric-value" id="stat-captcha-per-hour">Belum muncul</span>
+            <span class="metric-sub">Hanya hitung waktu running</span>
+          </div>
+        </div>
+
+        <p class="field-hint" style="margin-top: 10px;">
+          Frekuensi dihitung berdasarkan jumlah run dan jam aktif bot saja (waktu saat game ditinggal AFK/Idle tidak dihitung agar data tetap akurat).
+        </p>
+
+        <div class="clickmap-section" aria-label="Persebaran klik mouse bot">
+          <div class="clickmap-header">
+            <div>
+              <h3 class="clickmap-title">Persebaran Klik Mouse</h3>
+              <span class="metric-sub" id="stat-click-updated">Menunggu klik...</span>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn" id="btn-toggle-clickmap" aria-expanded="true">Sembunyikan Peta</button>
+              <button type="button" class="btn" id="btn-reset-clickmap">Reset Peta</button>
+            </div>
+          </div>
+
+          <div id="clickmap-body">
+            <div class="clickmap-summary">
+              <div class="metric-box">
+                <span class="metric-label">Total Klik</span>
+                <span class="metric-value" id="stat-click-total">0 klik</span>
+                <span class="metric-sub" id="stat-click-breakdown">Hybrid: 0 | DOM: 0</span>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Sebaran Tengah</span>
+                <span class="metric-value" id="stat-click-spread">-</span>
+                <span class="metric-sub">Rata-rata acak di tombol</span>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Variasi Piksel</span>
+                <span class="metric-value" id="stat-click-unique">-</span>
+                <span class="metric-sub" id="stat-click-sample">Dari 0 sampel terakhir</span>
+              </div>
+            </div>
+
+            <div class="clickmap-canvases">
+              <div class="clickmap-card">
+                <span class="clickmap-card-title">Peta Layar GBF (Heatmap)</span>
+                <canvas id="click-screen-canvas" class="clickmap-canvas" width="210" height="336" role="img" aria-label="Heatmap persebaran posisi klik mouse di layar Granblue Fantasy"></canvas>
+              </div>
+              <div class="clickmap-card">
+                <span class="clickmap-card-title">Sebaran Relatif ke Tengah Tombol</span>
+                <canvas id="click-spread-canvas" class="clickmap-canvas" width="176" height="176" role="img" aria-label="Diagram sebaran koordinat klik relatif terhadap titik tengah tombol"></canvas>
+                <div class="clickmap-legend">
+                  <div class="clickmap-legend-bar" aria-hidden="true"></div>
+                  <div class="clickmap-legend-labels">
+                    <span>Jarang</span>
+                    <span>Sedang</span>
+                    <span>Padat</span>
+                  </div>
+                </div>
+                <p class="field-hint" style="margin: 4px 0 0; font-size: 0.72rem; text-align: center;">
+                  Titik tersebar melingkar berarti klik memakai acakan Gaussian (tidak menekan 1 piksel yang sama).
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Right Column: Live Preview, Monitor & Log Output -->
+    <div class="monitor-stack">
+      <section id="preview-section" class="panel" aria-labelledby="preview-heading">
+        <div class="panel-header preview-header">
+          <div class="preview-header-left">
+            <h2 id="preview-heading">Live Preview GBF (Headless / Minimized)</h2>
+            <div class="btn-group">
+              <button type="button" class="btn btn-primary" id="btn-preview-toggle" aria-pressed="false">Preview: OFF</button>
+              <button type="button" class="btn" id="btn-preview-open">Buka GBF (Headless)</button>
+            </div>
+          </div>
+          <div class="preview-run-stats" aria-label="Ringkasan run selesai dan durasi running">
+            <div class="preview-stat-chip">
+              <span class="preview-stat-label">Run Selesai</span>
+              <span class="preview-stat-val" id="preview-completed-runs">0</span>
+            </div>
+            <div class="preview-stat-chip">
+              <span class="preview-stat-label">Durasi Running</span>
+              <span class="preview-stat-val" id="preview-elapsed-time">00:00</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="preview-layout">
+          <div class="preview-stage" id="preview-stage">
+            <canvas id="preview-img" class="preview-img hidden" width="600" height="960" role="img" aria-label="Tampilan langsung tab Granblue Fantasy di Chrome"></canvas>
+            <div id="preview-placeholder" class="preview-placeholder">
+              Live Preview sedang nonaktif. Klik Preview: OFF untuk memantau layar GBF saat Chrome berjalan di background (Headless) atau di-minimize.
+            </div>
+          </div>
+
+          <div class="preview-side">
+            <div class="field" style="margin-bottom: 0;">
+              <label for="preview-fps-select">Mode Kecepatan Preview (Screencast)</label>
+              <select id="preview-fps-select">
+                <option value="realtime" selected>Real-time (hingga 30 FPS, paling mulus)</option>
+                <option value="smooth">Cepat (sekitar 15 FPS, seimbang)</option>
+                <option value="balanced">Sedang (sekitar 8 FPS, hemat CPU)</option>
+                <option value="light">Hemat (2-3 FPS, paling ringan)</option>
+              </select>
+            </div>
+
+            <div>
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:4px;">
+                <span class="metric-label" style="margin-bottom: 0;">Halaman Aktif di Chrome</span>
+                <span class="status-tag" id="preview-fps-badge">OFF</span>
+              </div>
+              <div class="preview-url" id="preview-url-text">Preview belum aktif</div>
+            </div>
+
+            <p class="panel-desc" style="margin-bottom: 0;">
+              Kamu bisa klik langsung di gambar preview untuk menekan tombol di dalam game (termasuk saat CAPTCHA muncul di mode Headless).
+            </p>
+
+            <form id="preview-type-form" class="field" style="margin-bottom: 0;">
+              <label for="preview-text-input">Kirim Teks ke Chrome (misal kode CAPTCHA)</label>
+              <div class="inline-input-row">
+                <input type="text" id="preview-text-input" placeholder="Ketik teks lalu klik Kirim">
+                <button type="submit" class="btn">Kirim</button>
+                <button type="button" class="btn" id="btn-preview-enter">Enter</button>
+              </div>
+            </form>
+
+            <div id="preview-notice" class="notice hidden" role="status" aria-live="polite"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="monitor-section" class="panel" aria-labelledby="monitor-heading">
+        <div class="panel-header">
+          <h2 id="monitor-heading">Monitor dan Log Langsung</h2>
+          <div class="btn-group">
+            <button type="button" class="btn" id="btn-log-mode" aria-pressed="false">Mode Log: Debug</button>
+            <button type="button" class="btn" id="btn-toggle-autoscroll" aria-pressed="true">Auto-scroll: ON</button>
+            <button type="button" class="btn" id="btn-clear-logs">Bersihkan Log</button>
+          </div>
+        </div>
+
+        <div id="captcha-alert" class="notice error hidden" role="alert">
+          PERHATIAN: Verifikasi / CAPTCHA terdeteksi di log. Selesaikan langsung di jendela Chrome sebelum melanjutkan.
+        </div>
+
+        <div class="live-summary" aria-label="Ringkasan eksekusi aktif">
+          <div class="metric-box">
+            <span class="metric-label">Status Koneksi Log</span>
+            <span class="metric-value" id="sse-status">Menyambung...</span>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Progress Run</span>
+            <span class="metric-value" id="metric-run">Belum ada run</span>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Timer / Jadwal</span>
+            <span class="metric-value" id="metric-timer">Tidak aktif</span>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Honors Terakhir</span>
+            <span class="metric-value" id="metric-honors">Belum tercatat</span>
+          </div>
+          <div class="metric-box">
+            <span class="metric-label">Target Boss</span>
+            <span class="metric-value" id="metric-enemy">Belum ada battle</span>
+          </div>
+        </div>
+
+        <div id="log-container" class="log-box" role="log" aria-live="polite" aria-label="Output terminal bot">
+          <div class="log-empty">Belum ada log eksekusi. Pilih template workflow di panel kiri lalu klik Jalankan Workflow.</div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer>
+    <span>GBF Local Control Dashboard (port lokal Bun/Fastify, tanpa Docker)</span>
+    <span id="footer-template-count">Template: memuat...</span>
+  </footer>
+
+  <!-- Accessible Template JSON Editor Modal -->
+  <div id="template-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-dialog">
+      <div class="modal-head">
+        <h2 id="modal-title">Edit Template JSON</h2>
+        <button type="button" class="btn" id="btn-close-modal" aria-label="Tutup editor template">Tutup</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label for="modal-template-id">Nama File Template (tanpa .json)</label>
+          <input type="text" id="modal-template-id" placeholder="contoh: gw-nm90-smart">
+          <span class="field-hint">Ubah nama ini jika ingin menyimpan sebagai template baru tanpa menimpa yang lama.</span>
+        </div>
+        <div class="field">
+          <label for="modal-template-json">Isi JSON Template</label>
+          <textarea id="modal-template-json" spellcheck="false"></textarea>
+        </div>
+        <div id="modal-notice" class="notice hidden" role="alert"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="btn-format-json">Rapikan JSON</button>
+        <button type="button" class="btn btn-primary" id="btn-save-template">Validasi dan Simpan</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const initialUrlAccount = new URLSearchParams(window.location.search).get('account') || '';
+      const state = {
+        templates: [],
+        accounts: [],
+        selectedAccountId: initialUrlAccount || 'acc1',
+        jobs: {},
+        schedules: {},
+        logsByAccount: {},
+        job: null,
+        schedule: null,
+        settings: null,
+        settingsByAccount: {},
+        statsByAccount: {},
+        settingsDirty: false,
+        autoScroll: true,
+        logMode: localStorage.getItem('gbf_log_mode') === 'simple' ? 'simple' : 'debug',
+        lastFocusBeforeModal: null,
+        logsCount: 0,
+      };
+
+      function getSelectedAccountId() {
+        return elAccountSelect.value || state.selectedAccountId || 'acc1';
+      }
+
+      function getJobFor(accountId) {
+        return state.jobs[accountId] || null;
+      }
+
+      function getScheduleFor(accountId) {
+        return state.schedules[accountId] || null;
+      }
+
+      // DOM refs
+      const elThemeBtn = document.getElementById('btn-theme-toggle');
+      const elAccountSelect = document.getElementById('account-select');
+      const elStopModeSelect = document.getElementById('stop-mode-select');
+      const elFieldRunsWrap = document.getElementById('field-runs-wrap');
+      const elFieldDurationWrap = document.getElementById('field-duration-wrap');
+      const elFieldInfiniteWrap = document.getElementById('field-infinite-wrap');
+      const elRunsInput = document.getElementById('runs-input');
+      const elDurationInput = document.getElementById('duration-input');
+      const elScheduleToggle = document.getElementById('schedule-toggle');
+      const elScheduleFields = document.getElementById('schedule-fields');
+      const elScheduleTimeInput = document.getElementById('schedule-time-input');
+      const elActiveScheduleBanner = document.getElementById('active-schedule-banner');
+      const elActiveScheduleText = document.getElementById('active-schedule-text');
+      const elCancelScheduleBtn = document.getElementById('btn-cancel-schedule');
+      const elSaveScheduleBtn = document.getElementById('btn-save-schedule');
+      const elCategoryFilter = document.getElementById('category-filter');
+      const elTemplateSearch = document.getElementById('template-search');
+      const elTemplateSelect = document.getElementById('template-select');
+      const elTemplateMeta = document.getElementById('template-meta');
+      const elWindowedCheck = document.getElementById('windowed-check');
+      const elWindowedCheckLabel = document.getElementById('windowed-check-label');
+      const elStartBtn = document.getElementById('btn-start');
+      const elStopBtn = document.getElementById('btn-stop');
+      const elEditTemplateBtn = document.getElementById('btn-edit-template');
+      const elRunnerNotice = document.getElementById('runner-notice');
+      const elJobStatusPill = document.getElementById('job-status-pill');
+
+      const elSettingsHeading = document.getElementById('settings-heading');
+      const elSpeedProfile = document.getElementById('speed-profile-select');
+      const elExecMode = document.getElementById('exec-mode-select');
+      const elAnimEnabled = document.getElementById('anim-enabled-check');
+      const elAnimScale = document.getElementById('anim-scale-range');
+      const elAnimScaleVal = document.getElementById('anim-scale-value');
+      const elTickerFps = document.getElementById('ticker-fps-input');
+      const elAnimUnlock = document.getElementById('anim-unlock-check');
+      const elCpuDiet = document.getElementById('cpu-diet-check');
+      const elSaveSettingsBtn = document.getElementById('btn-save-settings');
+      const elSpeedupTag = document.getElementById('speedup-state-tag');
+      const elSettingsNotice = document.getElementById('settings-notice');
+
+      const elAccountsList = document.getElementById('accounts-list');
+      const elRefreshBtn = document.getElementById('btn-refresh-state');
+      const elRunDailyBtn = document.getElementById('btn-run-daily');
+      const elRunDailyHostBtn = document.getElementById('btn-run-daily-host');
+      const elStandbyBtn = document.getElementById('btn-standby');
+      const elCloseChromeBtn = document.getElementById('btn-close-chrome');
+      const elStatsHeading = document.getElementById('stats-heading');
+      const elResetStatsBtn = document.getElementById('btn-reset-stats');
+      const elStatTotalRuns = document.getElementById('stat-total-runs');
+      const elStatTotalSessions = document.getElementById('stat-total-sessions');
+      const elStatTotalActive = document.getElementById('stat-total-active');
+      const elStatLastRun = document.getElementById('stat-last-run');
+      const elStatTotalCaptchas = document.getElementById('stat-total-captchas');
+      const elStatLastCaptcha = document.getElementById('stat-last-captcha');
+      const elStatSafeStreak = document.getElementById('stat-safe-streak');
+      const elStatSafeStreakTime = document.getElementById('stat-safe-streak-time');
+      const elStatCaptchaPerRun = document.getElementById('stat-captcha-per-run');
+      const elStatCaptchaPerHour = document.getElementById('stat-captcha-per-hour');
+      const elToggleClickmapBtn = document.getElementById('btn-toggle-clickmap');
+      const elResetClickmapBtn = document.getElementById('btn-reset-clickmap');
+      const elClickmapBody = document.getElementById('clickmap-body');
+      const elStatClickTotal = document.getElementById('stat-click-total');
+      const elStatClickBreakdown = document.getElementById('stat-click-breakdown');
+      const elStatClickSpread = document.getElementById('stat-click-spread');
+      const elStatClickUnique = document.getElementById('stat-click-unique');
+      const elStatClickSample = document.getElementById('stat-click-sample');
+      const elStatClickUpdated = document.getElementById('stat-click-updated');
+      const elClickScreenCanvas = document.getElementById('click-screen-canvas');
+      const elClickSpreadCanvas = document.getElementById('click-spread-canvas');
+
+      const elSseStatus = document.getElementById('sse-status');
+      const elMetricRun = document.getElementById('metric-run');
+      const elMetricTimer = document.getElementById('metric-timer');
+      const elMetricHonors = document.getElementById('metric-honors');
+      const elMetricEnemy = document.getElementById('metric-enemy');
+      const elCaptchaAlert = document.getElementById('captcha-alert');
+      const elLogContainer = document.getElementById('log-container');
+      const elLogModeBtn = document.getElementById('btn-log-mode');
+      const elAutoScrollBtn = document.getElementById('btn-toggle-autoscroll');
+      const elClearLogsBtn = document.getElementById('btn-clear-logs');
+      const elFooterCount = document.getElementById('footer-template-count');
+
+      const elPreviewToggleBtn = document.getElementById('btn-preview-toggle');
+      const elPreviewOpenBtn = document.getElementById('btn-preview-open');
+      const elPreviewCompletedRuns = document.getElementById('preview-completed-runs');
+      const elPreviewElapsedTime = document.getElementById('preview-elapsed-time');
+      const elPreviewImg = document.getElementById('preview-img');
+      const elPreviewPlaceholder = document.getElementById('preview-placeholder');
+      const elPreviewFpsSelect = document.getElementById('preview-fps-select');
+      const elPreviewFpsBadge = document.getElementById('preview-fps-badge');
+      const elPreviewUrlText = document.getElementById('preview-url-text');
+      const elPreviewTypeForm = document.getElementById('preview-type-form');
+      const elPreviewTextInput = document.getElementById('preview-text-input');
+      const elPreviewEnterBtn = document.getElementById('btn-preview-enter');
+      const elPreviewNotice = document.getElementById('preview-notice');
+
+      const elModal = document.getElementById('template-modal');
+      const elModalId = document.getElementById('modal-template-id');
+      const elModalJson = document.getElementById('modal-template-json');
+      const elModalNotice = document.getElementById('modal-notice');
+      const elCloseModalBtn = document.getElementById('btn-close-modal');
+      const elFormatJsonBtn = document.getElementById('btn-format-json');
+      const elSaveTemplateBtn = document.getElementById('btn-save-template');
+
+      // Theme management (both light & dark verified)
+      function applyTheme(theme) {
+        const next = theme === 'dark' ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', next);
+        localStorage.setItem('gbf_ui_theme', next);
+        elThemeBtn.textContent = next === 'dark' ? 'Mode Terang' : 'Mode Gelap';
+        elThemeBtn.setAttribute('aria-pressed', String(next === 'dark'));
+      }
+      applyTheme(localStorage.getItem('gbf_ui_theme') || 'light');
+      elThemeBtn.addEventListener('click', () => {
+        const cur = document.documentElement.getAttribute('data-theme');
+        applyTheme(cur === 'dark' ? 'light' : 'dark');
+      });
+
+      function showNotice(el, type, message) {
+        el.className = 'notice ' + type;
+        el.textContent = message;
+        el.classList.remove('hidden');
+      }
+
+      function hideNotice(el) {
+        el.classList.add('hidden');
+      }
+
+      function isCurrentAccountRunning() {
+        const j = getJobFor(getSelectedAccountId());
+        return Boolean(j && j.running);
+      }
+
+      function updateSpeedupInputsState() {
+        const running = isCurrentAccountRunning();
+        const enabled = elAnimEnabled.checked;
+        elAnimScale.disabled = running || !enabled;
+        elTickerFps.disabled = running || !enabled;
+        elAnimUnlock.disabled = running || !enabled;
+        elAnimScaleVal.textContent = Number(elAnimScale.value).toFixed(2) + 'x';
+        if (running) {
+          elSpeedupTag.textContent = 'Terkunci saat berjalan';
+          elSpeedupTag.className = 'status-tag warn';
+        } else {
+          elSpeedupTag.textContent = enabled
+            ? 'Speedup ON (' + Number(elAnimScale.value).toFixed(1) + 'x)'
+            : 'Speed Normal';
+          elSpeedupTag.className = 'status-tag' + (enabled ? ' warn' : '');
+        }
+      }
+
+      function applyRunningInputLocks(running) {
+        // Runner controls (keep #account-select and #btn-stop unlocked!)
+        elStopModeSelect.disabled = running;
+        elRunsInput.disabled = running;
+        elDurationInput.disabled = running;
+        elScheduleToggle.disabled = running;
+        elScheduleTimeInput.disabled = running;
+        elCategoryFilter.disabled = running;
+        elTemplateSearch.disabled = running;
+        elTemplateSelect.disabled = running;
+        elEditTemplateBtn.disabled = running || !elTemplateSelect.value;
+        elStartBtn.disabled = running;
+        elSaveScheduleBtn.disabled = running;
+        elRunDailyBtn.disabled = running;
+        elRunDailyHostBtn.disabled = running;
+        elCloseChromeBtn.disabled = running;
+        elStopBtn.disabled = !running;
+
+        // Speed & Animation settings panel (locked while this account is running)
+        elSpeedProfile.disabled = running;
+        elExecMode.disabled = running;
+        elAnimEnabled.disabled = running;
+        elCpuDiet.disabled = running;
+        elSaveSettingsBtn.disabled = running;
+
+        updateSpeedupInputsState();
+        syncWindowedLockWithCpuDiet();
+      }
+
+      elAnimEnabled.addEventListener('change', updateSpeedupInputsState);
+      elAnimScale.addEventListener('input', updateSpeedupInputsState);
+
+      function formatCountdown(ms) {
+        const totalSec = Math.max(0, Math.floor(ms / 1000));
+        const h = Math.floor(totalSec / 3600);
+        const m = Math.floor((totalSec % 3600) / 60);
+        const s = totalSec % 60;
+        const pad = n => String(n).padStart(2, '0');
+        return h > 0 ? pad(h) + ':' + pad(m) + ':' + pad(s) : pad(m) + ':' + pad(s);
+      }
+
+      function defaultScheduleInputValue() {
+        const d = new Date(Date.now() + 10 * 60 * 1000);
+        const pad = n => String(n).padStart(2, '0');
+        return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+      }
+
+      function updateStopModeUi() {
+        const mode = elStopModeSelect.value;
+        elFieldRunsWrap.classList.toggle('hidden', mode !== 'runs');
+        elFieldDurationWrap.classList.toggle('hidden', mode !== 'duration');
+        elFieldInfiniteWrap.classList.toggle('hidden', mode !== 'infinite');
+        elRunsInput.required = mode === 'runs';
+        elDurationInput.required = mode === 'duration';
+      }
+      elStopModeSelect.addEventListener('change', updateStopModeUi);
+      updateStopModeUi();
+
+      function resolveStopParams() {
+        const mode = elStopModeSelect.value;
+        if (mode === 'duration') {
+          return { runs: 0, durationMinutes: Math.max(1, Number(elDurationInput.value || 30)) };
+        }
+        if (mode === 'infinite') {
+          return { runs: 0, durationMinutes: 0 };
+        }
+        const parsedRuns = Number(elRunsInput.value);
+        return {
+          runs: Number.isFinite(parsedRuns) && parsedRuns >= 0 ? Math.floor(parsedRuns) : 1,
+          durationMinutes: 0,
+        };
+      }
+
+      function updateScheduleUiToggle() {
+        const scheduledMode = elScheduleToggle.checked;
+        elScheduleFields.classList.toggle('hidden', !scheduledMode);
+        elSaveScheduleBtn.classList.toggle('hidden', !scheduledMode);
+        elStartBtn.classList.toggle('hidden', scheduledMode);
+        if (scheduledMode && !elScheduleTimeInput.value) {
+          elScheduleTimeInput.value = defaultScheduleInputValue();
+        }
+      }
+      elScheduleToggle.addEventListener('change', updateScheduleUiToggle);
+
+      function renderScheduleState(schedOrMap) {
+        if (schedOrMap && typeof schedOrMap === 'object') {
+          if (schedOrMap.schedules && typeof schedOrMap.schedules === 'object') {
+            state.schedules = { ...state.schedules, ...schedOrMap.schedules };
+          } else if (schedOrMap.accountId) {
+            state.schedules[schedOrMap.accountId] = schedOrMap;
+          }
+        }
+        const activeId = getSelectedAccountId();
+        const sched = getScheduleFor(activeId);
+        state.schedule = sched;
+        if (sched && sched.active && sched.scheduledAt) {
+          const dt = new Date(sched.scheduledAt).toLocaleString('id-ID', { hour12: false });
+          const runLabel = sched.runs === 0 ? 'tanpa batas' : sched.runs + ' run';
+          const durLabel = sched.durationMinutes > 0 ? ', durasi ' + sched.durationMinutes + ' menit' : '';
+          elActiveScheduleText.textContent =
+            'Jadwal aktif [' + activeId + ']: ' + sched.templateId + ' (' + runLabel + durLabel + ') pada ' + dt + ' (sisa ' + formatCountdown(sched.scheduledAt - Date.now()) + ').';
+          elActiveScheduleBanner.classList.remove('hidden');
+        } else {
+          elActiveScheduleBanner.classList.add('hidden');
+        }
+        updateLiveTimerDisplay();
+      }
+
+      function updatePreviewRunStats() {
+        const job = getJobFor(getSelectedAccountId());
+        if (!job || !job.startedAt) {
+          elPreviewCompletedRuns.textContent = '0';
+          elPreviewElapsedTime.textContent = '00:00';
+          return;
+        }
+
+        let completed = typeof job.completedRuns === 'number' ? job.completedRuns : 0;
+        if (job.running && completed === 0) {
+          completed = Math.max(0, (job.currentRun || 0) - 1);
+        } else if (!job.running && job.finishedAt && completed === 0) {
+          completed = job.exitCode === 0 ? (job.currentRun || 0) : Math.max(0, (job.currentRun || 0) - 1);
+        }
+
+        if (job.runs === 0) {
+          elPreviewCompletedRuns.textContent = completed + ' / \u221e';
+        } else if (job.runs > 0) {
+          elPreviewCompletedRuns.textContent = completed + ' / ' + job.runs;
+        } else {
+          elPreviewCompletedRuns.textContent = String(completed);
+        }
+
+        const endMs = job.running ? Date.now() : (job.finishedAt || Date.now());
+        elPreviewElapsedTime.textContent = formatCountdown(Math.max(0, endMs - job.startedAt));
+      }
+
+      function updateLiveTimerDisplay() {
+        updatePreviewRunStats();
+        const activeId = getSelectedAccountId();
+        const job = getJobFor(activeId);
+        const sched = getScheduleFor(activeId);
+        if (job && job.running && job.finishingAfterRun) {
+          elMetricTimer.textContent = 'Menunggu run & result selesai...';
+        } else if (job && job.running && job.stopAt) {
+          const rem = job.stopAt - Date.now();
+          if (rem <= 0) {
+            elMetricTimer.textContent = 'Menunggu run & result selesai...';
+          } else {
+            elMetricTimer.textContent = 'Sisa ' + formatCountdown(rem);
+          }
+        } else if (sched && sched.active && sched.scheduledAt) {
+          const rem = sched.scheduledAt - Date.now();
+          elMetricTimer.textContent = 'Mulai dalam ' + formatCountdown(rem);
+          const dt = new Date(sched.scheduledAt).toLocaleString('id-ID', { hour12: false });
+          const runLabel = sched.runs === 0 ? 'tanpa batas' : sched.runs + ' run';
+          const durLabel = sched.durationMinutes > 0 ? ', durasi ' + sched.durationMinutes + ' menit' : '';
+          elActiveScheduleText.textContent =
+            'Jadwal aktif [' + activeId + ']: ' + sched.templateId + ' (' + runLabel + durLabel + ') pada ' + dt + ' (sisa ' + formatCountdown(rem) + ').';
+        } else {
+          elMetricTimer.textContent = 'Tidak aktif';
+        }
+      }
+      setInterval(updateLiveTimerDisplay, 1000);
+
+      function renderJobState(jobOrPayload) {
+        if (jobOrPayload && typeof jobOrPayload === 'object') {
+          if (jobOrPayload.jobs && typeof jobOrPayload.jobs === 'object') {
+            state.jobs = { ...state.jobs, ...jobOrPayload.jobs };
+          } else if (jobOrPayload.accountId) {
+            state.jobs[jobOrPayload.accountId] = jobOrPayload;
+          }
+        }
+
+        const activeId = getSelectedAccountId();
+        const job = getJobFor(activeId);
+        state.job = job;
+        updatePreviewRunStats();
+        const running = Boolean(job && job.running);
+        applyRunningInputLocks(running);
+
+        if (running) {
+          elJobStatusPill.textContent = job.finishingAfterRun
+            ? '[' + activeId + '] Menyelesaikan run terakhir...'
+            : '[' + activeId + '] Berjalan: ' + (job.templateId || job.kind);
+          elJobStatusPill.className = job.finishingAfterRun ? 'status-tag warn' : 'status-tag running';
+          elStopBtn.textContent = job.finishingAfterRun ? 'Paksa Stop Sekarang' : 'Hentikan';
+        } else if (job && job.exitCode !== null && job.exitCode !== 0) {
+          elJobStatusPill.textContent = '[' + activeId + '] Berhenti (Exit ' + job.exitCode + ')';
+          elJobStatusPill.className = 'status-tag error';
+          elStopBtn.textContent = 'Hentikan';
+        } else {
+          elJobStatusPill.textContent = '[' + activeId + '] Idle';
+          elJobStatusPill.className = 'status-tag';
+          elStopBtn.textContent = 'Hentikan';
+        }
+
+        if (job && job.templateId) {
+          const total = job.runs === 0 ? ' / Tanpa batas' : (job.runs ? ' / ' + job.runs : '');
+          elMetricRun.textContent = job.currentRun > 0
+            ? 'Run ' + job.currentRun + total
+            : (running ? 'Memulai...' : 'Selesai (' + job.templateId + ')');
+        } else {
+          elMetricRun.textContent = 'Belum ada run';
+        }
+
+        elMetricHonors.textContent = (job && job.lastHonors) ? job.lastHonors : 'Belum tercatat';
+        elMetricEnemy.textContent = (job && job.lastEnemyLine) ? job.lastEnemyLine : 'Belum ada battle';
+
+        const captchaAccounts = Object.values(state.jobs)
+          .filter(j => j && j.captchaDetected)
+          .map(j => j.accountId);
+        if (captchaAccounts.length > 0) {
+          elCaptchaAlert.textContent =
+            'PERHATIAN: Verifikasi / CAPTCHA terdeteksi pada akun ' +
+            captchaAccounts.join(', ') +
+            '. Pilih akun tersebut lalu selesaikan di Live Preview atau jendela Chrome.';
+          elCaptchaAlert.classList.remove('hidden');
+        } else {
+          elCaptchaAlert.classList.add('hidden');
+        }
+        updateLiveTimerDisplay();
+        if (state.accounts.length > 0) {
+          renderAccountsListOnly();
+        }
+      }
+
+      function renderAccountsListOnly() {
+        const accounts = state.accounts;
+        const activeId = getSelectedAccountId();
+        elAccountsList.innerHTML = '';
+        if (!accounts || accounts.length === 0) {
+          elAccountsList.innerHTML = '<p class="panel-desc">Belum ada akun terdaftar. Periksa file accounts.config.json.</p>';
+          return;
+        }
+
+        for (const acc of accounts) {
+          const job = getJobFor(acc.id);
+          const sched = getScheduleFor(acc.id);
+          const isSelected = acc.id === activeId;
+
+          const row = document.createElement('button');
+          row.type = 'button';
+          row.className = 'account-item' + (isSelected ? ' selected' : '');
+          row.setAttribute('aria-pressed', String(isSelected));
+          row.addEventListener('click', () => switchActiveAccount(acc.id));
+
+          const info = document.createElement('div');
+          info.className = 'account-info';
+
+          const title = document.createElement('span');
+          title.className = 'account-name';
+          title.textContent = acc.name + ' (' + acc.id + ')' + (acc.enabled ? '' : ' [nonaktif]');
+
+          const detail = document.createElement('span');
+          detail.className = 'account-detail';
+          const runSummary = job && job.running
+            ? ' | ' + (job.templateId || job.kind) + ' (Run ' + (job.currentRun || 1) + ')'
+            : '';
+          detail.textContent = 'Port CDP ' + acc.cdpPort + ' | Cookie: ' + acc.cookieCount + runSummary;
+
+          info.appendChild(title);
+          info.appendChild(detail);
+
+          const badges = document.createElement('div');
+          badges.className = 'account-badges';
+
+          if (job && job.captchaDetected) {
+            const capBadge = document.createElement('span');
+            capBadge.className = 'status-tag error';
+            capBadge.textContent = 'CAPTCHA';
+            badges.appendChild(capBadge);
+          }
+
+          const stateBadge = document.createElement('span');
+          if (job && job.running) {
+            stateBadge.className = job.finishingAfterRun ? 'status-tag warn' : 'status-tag running';
+            stateBadge.textContent = job.finishingAfterRun ? 'Menyelesaikan...' : 'Bot Berjalan';
+          } else if (sched && sched.active) {
+            stateBadge.className = 'status-tag warn';
+            stateBadge.textContent = 'Terjadwal';
+          } else {
+            stateBadge.className = 'status-tag' + (acc.cdpOnline ? ' running' : '');
+            stateBadge.textContent = acc.cdpOnline ? 'Chrome Aktif' : 'Standby/Off';
+          }
+          badges.appendChild(stateBadge);
+
+          row.appendChild(info);
+          row.appendChild(badges);
+          elAccountsList.appendChild(row);
+        }
+      }
+
+      function renderAccounts(accounts) {
+        state.accounts = accounts || [];
+        const previousVal = elAccountSelect.value || state.selectedAccountId;
+        elAccountSelect.innerHTML = '';
+
+        if (!accounts || accounts.length === 0) {
+          const opt = document.createElement('option');
+          opt.value = '';
+          opt.textContent = 'Tidak ada akun di accounts.config.json';
+          elAccountSelect.appendChild(opt);
+          renderAccountsListOnly();
+          return;
+        }
+
+        for (const acc of accounts) {
+          const opt = document.createElement('option');
+          opt.value = acc.id;
+          opt.textContent = acc.name + ' (' + acc.id + ', port ' + acc.cdpPort + ')' + (acc.enabled ? '' : ' [nonaktif]');
+          elAccountSelect.appendChild(opt);
+        }
+
+        if (previousVal && accounts.some(a => a.id === previousVal)) {
+          elAccountSelect.value = previousVal;
+        } else {
+          const firstEnabled = accounts.find(a => a.enabled) || accounts[0];
+          elAccountSelect.value = firstEnabled.id;
+        }
+        state.selectedAccountId = elAccountSelect.value;
+        renderAccountsListOnly();
+      }
+
+      function updateLogModeButton() {
+        const isSimple = state.logMode === 'simple';
+        elLogModeBtn.textContent = isSimple ? 'Mode Log: Simple' : 'Mode Log: Debug';
+        elLogModeBtn.setAttribute('aria-pressed', String(isSimple));
+        elLogModeBtn.className = isSimple ? 'btn btn-primary' : 'btn';
+      }
+      updateLogModeButton();
+
+      function formatEntryForSimpleMode(entry) {
+        const text = String(entry.text || '').trim();
+        if (!text) return null;
+
+        // 1. Run completed line: [Run 12] Completed in 36.5s | Honors: 305,666 pt | Overall: 12/∞ runs
+        const completedMatch = text.match(/\[Run\s+(\d+)\]\s+Completed in\s+([\d.]+s)(?:\s*\|\s*Honors:\s*([^|]+))?(?:\s*\|\s*Overall:\s*(.+))?/i);
+        if (completedMatch) {
+          const runNo = completedMatch[1];
+          const dur = completedMatch[2];
+          const honors = completedMatch[3] ? ' | Honors: ' + completedMatch[3].trim() : '';
+          const overall = completedMatch[4] ? ' | Total: ' + completedMatch[4].trim() : '';
+          return {
+            text: 'Run #' + runNo + ' SUKSES | Durasi: ' + dur + honors + overall,
+            cssClass: 'simple-ok',
+          };
+        }
+
+        // 2. Run failure / degraded audit
+        const failedMatch = text.match(/\[Run\s+(\d+)\]\s+Step\s+\d+.*failed all attempts/i) || text.match(/\[Run\s+(\d+)\s+Step Audit\]\s+DEGRADED/i);
+        if (failedMatch) {
+          return {
+            text: 'Run #' + failedMatch[1] + ' GAGAL / DEGRADED | ' + text,
+            cssClass: 'simple-warn',
+          };
+        }
+
+        // 3. CAPTCHA / verification alert
+        if (!/Stop on CAPTCHA:/i.test(text) && /Verification Challenge|CAPTCHA DETECTED|Sentinel.*(HALT|FROZEN|verification)/i.test(text)) {
+          return { text: 'PERINGATAN CAPTCHA | ' + text, cssClass: 'stderr' };
+        }
+
+        // 4. Gold Bar drop
+        if (/GOLD BAR (FOUND|DROP)/i.test(text)) {
+          return { text: text, cssClass: 'simple-ok' };
+        }
+
+        // 5. Key Dashboard lifecycle events (start, finish, duration limit, stop, schedule)
+        if (/^\[Dashboard\]\s+(?:\[[^\]]+\]\s+)?(Memulai|Proses selesai|Batas durasi|Failsafe|Per(?:intah|mintaan) STOP|Jadwal|Gagal|Menutup)/i.test(text)) {
+          const clean = text.replace(/^\[Dashboard\]\s*/, '');
+          const isError = /Gagal|exit code:\s*(?!0\b)/i.test(clean);
+          const isOkFinish = /Proses selesai \(exit code: 0\)/i.test(clean);
+          return {
+            text: clean,
+            cssClass: isError ? 'stderr' : (isOkFinish ? 'simple-ok' : 'system'),
+          };
+        }
+
+        // 6. Stderr / fatal error
+        if (entry.stream === 'stderr') {
+          return { text: 'ERROR | ' + text, cssClass: 'stderr' };
+        }
+
+        return null;
+      }
+
+      function renderLogBufferForSelectedAccount() {
+        const activeId = getSelectedAccountId();
+        const entries = state.logsByAccount[activeId] || [];
+        elLogContainer.innerHTML = '';
+        state.logsCount = 0;
+        let rendered = 0;
+        for (const entry of entries) {
+          if (appendLogDomLine(entry)) rendered++;
+        }
+        if (rendered === 0) {
+          const hint = state.logMode === 'simple'
+            ? 'Mode Simple aktif untuk akun ' + activeId + '. Ringkasan sukses/gagal dan durasi tiap run akan muncul di sini.'
+            : 'Belum ada log eksekusi untuk akun ' + activeId + '. Pilih template lalu klik Jalankan Workflow.';
+          elLogContainer.innerHTML = '<div class="log-empty">' + hint + '</div>';
+        }
+      }
+
+      function readAllRunnerPrefs() {
+        try {
+          const raw = localStorage.getItem('gbf_runner_prefs_v1');
+          const parsed = raw ? JSON.parse(raw) : {};
+          return parsed && typeof parsed === 'object' ? parsed : {};
+        } catch {
+          return {};
+        }
+      }
+
+      function saveRunnerPrefsForAccount(accountId) {
+        if (!accountId) return;
+        const all = readAllRunnerPrefs();
+        all[accountId] = {
+          templateId: elTemplateSelect.value || '',
+          stopMode: elStopModeSelect.value || 'runs',
+          runs: elRunsInput.value || '3',
+          durationMinutes: elDurationInput.value || '30',
+          windowed: Boolean(elWindowedCheck.checked),
+        };
+        try {
+          localStorage.setItem('gbf_runner_prefs_v1', JSON.stringify(all));
+        } catch {}
+      }
+
+      function loadRunnerPrefsForAccount(accountId) {
+        if (!accountId) return;
+        const prefs = readAllRunnerPrefs()[accountId];
+        if (prefs) {
+          if (prefs.stopMode && ['runs', 'duration', 'infinite'].includes(prefs.stopMode)) {
+            elStopModeSelect.value = prefs.stopMode;
+            updateStopModeUi();
+          }
+          if (prefs.runs !== undefined) elRunsInput.value = String(prefs.runs);
+          if (prefs.durationMinutes !== undefined) elDurationInput.value = String(prefs.durationMinutes);
+          if (typeof prefs.windowed === 'boolean') elWindowedCheck.checked = prefs.windowed;
+        }
+        elCategoryFilter.value = 'ALL';
+        elTemplateSearch.value = '';
+        renderCategoryFilterForAccount(accountId);
+        renderTemplateDropdown(getPreferredTemplateIdForAccount(accountId));
+      }
+
+      function updateSettingsHeadingForAccount(accountId) {
+        const acc = state.accounts.find(a => a.id === accountId);
+        const label = acc ? acc.name + ' (' + acc.id + ')' : accountId;
+        if (elSettingsHeading) {
+          elSettingsHeading.textContent = 'Kecepatan dan Animasi [' + label + ']';
+        }
+      }
+
+      function formatHumanDuration(ms) {
+        const totalMin = Math.floor(Math.max(0, ms) / 60000);
+        const h = Math.floor(totalMin / 60);
+        const m = totalMin % 60;
+        if (h > 0) return h + 'j ' + m + 'm';
+        if (m > 0) return m + 'm';
+        const s = Math.floor(Math.max(0, ms) / 1000);
+        return s + 'd';
+      }
+
+      function formatShortTimestamp(ts) {
+        if (!ts) return '';
+        try {
+          return new Date(ts).toLocaleString('id-ID', {
+            day: '2-digit',
+            month: 'short',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          });
+        } catch {
+          return '';
+        }
+      }
+
+      function renderAccountStats() {
+        const activeId = getSelectedAccountId();
+        const acc = state.accounts.find(a => a.id === activeId);
+        const label = acc ? acc.name + ' (' + acc.id + ')' : activeId;
+        if (elStatsHeading) {
+          elStatsHeading.textContent = 'Statistik Akun [' + label + ']';
+        }
+
+        const st = state.statsByAccount[activeId] || {
+          totalSessions: 0,
+          totalRuns: 0,
+          totalActiveMs: 0,
+          totalCaptchas: 0,
+          runsSinceLastCaptcha: 0,
+          activeMsSinceLastCaptcha: 0,
+          lastCaptchaAt: null,
+          lastRunAt: null,
+          captchaEvents: [],
+        };
+
+        elStatTotalRuns.textContent = st.totalRuns.toLocaleString('id-ID') + ' run';
+        elStatTotalSessions.textContent = st.totalSessions.toLocaleString('id-ID') + ' sesi dimulai';
+        elStatTotalActive.textContent = formatHumanDuration(st.totalActiveMs);
+        elStatLastRun.textContent = st.lastRunAt ? 'Terakhir: ' + formatShortTimestamp(st.lastRunAt) : 'Belum ada run';
+
+        elStatTotalCaptchas.textContent = st.totalCaptchas.toLocaleString('id-ID') + ' kali';
+        elStatLastCaptcha.textContent = st.lastCaptchaAt ? 'Terakhir: ' + formatShortTimestamp(st.lastCaptchaAt) : 'Belum pernah';
+
+        elStatSafeStreak.textContent = st.runsSinceLastCaptcha.toLocaleString('id-ID') + ' run';
+        elStatSafeStreakTime.textContent = formatHumanDuration(st.activeMsSinceLastCaptcha) + ' aktif sejak terakhir';
+
+        if (st.totalCaptchas <= 0) {
+          elStatCaptchaPerRun.textContent = 'Belum muncul';
+          elStatCaptchaPerHour.textContent = 'Belum muncul';
+        } else {
+          const avgRuns = Math.max(1, Math.round(st.totalRuns / st.totalCaptchas));
+          elStatCaptchaPerRun.textContent = '~1x / ' + avgRuns.toLocaleString('id-ID') + ' run';
+
+          const avgMs = st.totalActiveMs / st.totalCaptchas;
+          if (avgMs >= 3600000) {
+            elStatCaptchaPerHour.textContent = '~1x / ' + (avgMs / 3600000).toFixed(1) + ' jam';
+          } else {
+            const avgMin = Math.max(1, Math.round(avgMs / 60000));
+            elStatCaptchaPerHour.textContent = '~1x / ' + avgMin + ' menit';
+          }
+        }
+
+        renderClickDistribution(st.clickStats);
+      }
+
+      function renderClickDistribution(rawClickStats) {
+        const cs = rawClickStats || {
+          totalClicks: 0,
+          hybridClicks: 0,
+          domClicks: 0,
+          sumOffsetDist: 0,
+          offsetCount: 0,
+          viewportWidth: 600,
+          viewportHeight: 960,
+          recentPoints: [],
+        };
+        const pts = Array.isArray(cs.recentPoints) ? cs.recentPoints : [];
+        const vw = Math.max(100, Number(cs.viewportWidth || 600) || 600);
+        const vh = Math.max(100, Number(cs.viewportHeight || 960) || 960);
+
+        elStatClickTotal.textContent = Number(cs.totalClicks || 0).toLocaleString('id-ID') + ' klik';
+        elStatClickBreakdown.textContent =
+          'Hybrid: ' + Number(cs.hybridClicks || 0).toLocaleString('id-ID') +
+          ' | DOM: ' + Number(cs.domClicks || 0).toLocaleString('id-ID');
+
+        if (cs.offsetCount > 0) {
+          const avgSpread = cs.sumOffsetDist / cs.offsetCount;
+          elStatClickSpread.textContent = '±' + avgSpread.toFixed(1) + ' px';
+        } else {
+          elStatClickSpread.textContent = '-';
+        }
+
+        if (elStatClickUpdated) {
+          if (cs.lastClickAt) {
+            const d = new Date(cs.lastClickAt);
+            elStatClickUpdated.textContent = 'Update realtime: ' + d.toTimeString().slice(0, 8);
+          } else if (Number(cs.totalClicks || 0) > 0) {
+            elStatClickUpdated.textContent = 'Data tersimpan';
+          } else {
+            elStatClickUpdated.textContent = 'Menunggu klik...';
+          }
+        }
+
+        const hybridPts = pts.filter(p => p.length < 5 || p[4] !== 0);
+        const uniqueSource = hybridPts.length > 0 ? hybridPts : pts;
+        if (uniqueSource.length > 0) {
+          const uniqueKeys = new Set();
+          for (const p of uniqueSource) {
+            const px = Math.round((p[0] || 0) * vw);
+            const py = Math.round((p[1] || 0) * vh);
+            uniqueKeys.add(px + ',' + py);
+          }
+          const uniquePct = Math.round((uniqueKeys.size / uniqueSource.length) * 100);
+          elStatClickUnique.textContent = uniquePct + '% unik';
+          elStatClickSample.textContent =
+            uniqueKeys.size.toLocaleString('id-ID') + '/' + uniqueSource.length.toLocaleString('id-ID') +
+            (hybridPts.length > 0 ? ' titik hybrid' : ' titik DOM');
+        } else {
+          elStatClickUnique.textContent = '-';
+          elStatClickSample.textContent = 'Dari 0 sampel terakhir';
+        }
+
+        drawClickScreenCanvas(pts);
+        drawClickSpreadCanvas(hybridPts);
+      }
+
+      function drawClickScreenCanvas(pts) {
+        if (!elClickScreenCanvas) return;
+        const ctx = elClickScreenCanvas.getContext('2d');
+        if (!ctx) return;
+        const w = elClickScreenCanvas.width;
+        const h = elClickScreenCanvas.height;
+
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(0, 0, w, h);
+
+        // Subtle viewport grid & GBF zone guide lines
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        for (let i = 1; i <= 3; i++) {
+          const gx = (w / 4) * i;
+          ctx.beginPath();
+          ctx.moveTo(gx, 0);
+          ctx.lineTo(gx, h);
+          ctx.stroke();
+        }
+        for (let j = 1; j <= 5; j++) {
+          const gy = (h / 6) * j;
+          ctx.beginPath();
+          ctx.moveTo(0, gy);
+          ctx.lineTo(w, gy);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.48)';
+        ctx.font = '10px system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText('Header / Boss', 6, 14);
+        ctx.fillText('Area Battle', 6, Math.round(h * 0.44));
+        ctx.fillText('Tombol Aksi / Skill', 6, Math.round(h * 0.72));
+
+        if (!pts || pts.length === 0) {
+          ctx.fillStyle = 'rgba(203, 213, 225, 0.72)';
+          ctx.font = '11px system-ui, -apple-system, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('Belum ada data klik mouse', w / 2, h / 2 - 8);
+          ctx.fillStyle = 'rgba(148, 163, 184, 0.7)';
+          ctx.font = '10px system-ui, -apple-system, sans-serif';
+          ctx.fillText('Jalankan workflow (mode Hybrid)', w / 2, h / 2 + 10);
+          return;
+        }
+
+        // Coarse density grid for fast, flat-RAM heatmap coloring
+        const cols = 30;
+        const rows = 48;
+        const grid = new Uint16Array(cols * rows);
+        let maxCount = 1;
+        for (const p of pts) {
+          const cx = Math.min(cols - 1, Math.max(0, Math.floor((p[0] || 0) * cols)));
+          const cy = Math.min(rows - 1, Math.max(0, Math.floor((p[1] || 0) * rows)));
+          const idx = cy * cols + cx;
+          grid[idx] += 1;
+          if (grid[idx] > maxCount) maxCount = grid[idx];
+        }
+
+        const cellW = w / cols;
+        const cellH = h / rows;
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const count = grid[r * cols + c];
+            if (!count) continue;
+            const ratio = Math.min(1, Math.sqrt(count / maxCount));
+            const cx = (c + 0.5) * cellW;
+            const cy = (r + 0.5) * cellH;
+            const radius = 10 + ratio * 10;
+            let color;
+            if (ratio < 0.35) {
+              color = 'rgba(56, 189, 248, ' + (0.22 + ratio * 0.4).toFixed(2) + ')';
+            } else if (ratio < 0.7) {
+              color = 'rgba(250, 204, 21, ' + (0.3 + ratio * 0.45).toFixed(2) + ')';
+            } else {
+              color = 'rgba(239, 68, 68, ' + (0.42 + ratio * 0.45).toFixed(2) + ')';
+            }
+            const grad = ctx.createRadialGradient(cx, cy, 1, cx, cy, radius);
+            grad.addColorStop(0, color);
+            grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        // Crisp individual scatter dots (newest 600 clicks; cyan/white = Hybrid mouse, violet = DOM tap)
+        const startIdx = Math.max(0, pts.length - 600);
+        for (let i = startIdx; i < pts.length; i++) {
+          const p = pts[i];
+          const px = (p[0] || 0) * w;
+          const py = (p[1] || 0) * h;
+          const isRecent = i >= pts.length - 25;
+          const isDom = p.length >= 5 && p[4] === 0;
+          if (isDom) {
+            ctx.fillStyle = isRecent ? 'rgba(196, 181, 253, 0.92)' : 'rgba(167, 139, 250, 0.48)';
+          } else {
+            ctx.fillStyle = isRecent ? 'rgba(248, 250, 252, 0.92)' : 'rgba(186, 230, 253, 0.48)';
+          }
+          ctx.beginPath();
+          ctx.arc(px, py, isRecent ? 1.8 : 1.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      function drawClickSpreadCanvas(pts) {
+        if (!elClickSpreadCanvas) return;
+        const ctx = elClickSpreadCanvas.getContext('2d');
+        if (!ctx) return;
+        const w = elClickSpreadCanvas.width;
+        const h = elClickSpreadCanvas.height;
+        const cx = w / 2;
+        const cy = h / 2;
+        const maxPx = 35;
+        const scale = (Math.min(w, h) / 2 - 12) / maxPx;
+
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(0, 0, w, h);
+
+        // Concentric rings (10px, 20px, 30px from button center)
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
+        ctx.lineWidth = 1;
+        for (const ringPx of [10, 20, 30]) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, ringPx * scale, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        // Crosshair axes
+        ctx.beginPath();
+        ctx.moveTo(8, cy);
+        ctx.lineTo(w - 8, cy);
+        ctx.moveTo(cx, 8);
+        ctx.lineTo(cx, h - 8);
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+        ctx.font = '9px system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText('10px', cx + 10 * scale + 2, cy - 3);
+        ctx.fillText('30px', cx + 2, cy - 30 * scale + 10);
+
+        if (!pts || pts.length === 0) {
+          ctx.fillStyle = 'rgba(148, 163, 184, 0.7)';
+          ctx.font = '10px system-ui, -apple-system, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('Tengah tombol (0,0)', cx, h - 10);
+          return;
+        }
+
+        const startIdx = Math.max(0, pts.length - 800);
+        for (let i = startIdx; i < pts.length; i++) {
+          const p = pts[i];
+          const dx = Math.max(-maxPx, Math.min(maxPx, Number(p[2] || 0)));
+          const dy = Math.max(-maxPx, Math.min(maxPx, Number(p[3] || 0)));
+          const px = cx + dx * scale;
+          const py = cy + dy * scale;
+          const dist = Math.hypot(dx, dy);
+          if (dist < 6) {
+            ctx.fillStyle = 'rgba(250, 204, 21, 0.65)';
+          } else if (dist < 15) {
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.62)';
+          } else {
+            ctx.fillStyle = 'rgba(129, 140, 248, 0.58)';
+          }
+          ctx.beginPath();
+          ctx.arc(px, py, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Exact center crosshair marker
+        ctx.fillStyle = 'rgba(248, 113, 113, 0.9)';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      function switchActiveAccount(accountId) {
+        if (!accountId) return;
+        const prevId = state.selectedAccountId;
+        if (prevId && prevId !== accountId) {
+          saveRunnerPrefsForAccount(prevId);
+        }
+        state.selectedAccountId = accountId;
+        state.settingsDirty = false;
+        if (elAccountSelect.value !== accountId) {
+          elAccountSelect.value = accountId;
+        }
+        updateSettingsHeadingForAccount(accountId);
+        loadRunnerPrefsForAccount(accountId);
+        const accSettings = state.settingsByAccount[accountId] || state.settings;
+        if (accSettings) {
+          renderSettings(accSettings, true);
+        }
+        renderAccountStats();
+        renderJobState(null);
+        renderScheduleState(null);
+        renderLogBufferForSelectedAccount();
+        if (previewEnabled) {
+          connectPreviewStream();
+        }
+      }
+
+      function syncWindowedLockWithCpuDiet() {
+        const running = isCurrentAccountRunning();
+        const dietOn = Boolean(elCpuDiet.checked);
+        if (dietOn) {
+          elWindowedCheck.checked = false;
+          elWindowedCheck.disabled = true;
+          elWindowedCheckLabel.textContent = 'Mode Windowed dikunci ke Headless karena Mode Hemat CPU/RAM sedang aktif.';
+        } else if (running) {
+          elWindowedCheck.disabled = true;
+          elWindowedCheckLabel.textContent = 'Opsi jendela Chrome dikunci selama workflow akun ini sedang berjalan.';
+        } else {
+          elWindowedCheck.disabled = false;
+          elWindowedCheckLabel.textContent = 'Tampilkan jendela Chrome (Windowed). Matikan untuk jalan diam-diam di background (Headless).';
+        }
+      }
+
+      [elSpeedProfile, elExecMode, elAnimEnabled, elAnimScale, elTickerFps, elAnimUnlock, elCpuDiet].forEach(el => {
+        el.addEventListener('change', () => {
+          state.settingsDirty = true;
+        });
+      });
+      elCpuDiet.addEventListener('change', syncWindowedLockWithCpuDiet);
+      [elStopModeSelect, elRunsInput, elDurationInput, elTemplateSelect, elWindowedCheck].forEach(el => {
+        el.addEventListener('change', () => saveRunnerPrefsForAccount(getSelectedAccountId()));
+      });
+
+      function renderSettings(settings, force) {
+        state.settings = settings;
+        updateSettingsHeadingForAccount(getSelectedAccountId());
+        if (!force && state.settingsDirty) return;
+        elSpeedProfile.value = settings.SPEED_PROFILE;
+        elExecMode.value = settings.EXECUTION_MODE;
+        elAnimEnabled.checked = Boolean(settings.ANIMATION_SPEEDUP_ENABLED);
+        elAnimScale.value = String(settings.ANIMATION_SPEEDUP_SCALE);
+        elTickerFps.value = String(settings.TICKER_FPS);
+        elAnimUnlock.checked = Boolean(settings.ANIMATION_UNLOCK_LOCKS);
+        elCpuDiet.checked = Boolean(settings.AUTO_MUTE_GAME);
+        updateSpeedupInputsState();
+        syncWindowedLockWithCpuDiet();
+      }
+
+      function getAccountDisplayName(accountId) {
+        const acc = state.accounts.find(a => a.id === accountId);
+        return acc ? acc.name : accountId;
+      }
+
+      function getTemplatesForAccount(accountId) {
+        return state.templates.filter(t => !t.accountId || t.accountId === accountId);
+      }
+
+      function getPreferredTemplateIdForAccount(accountId) {
+        const prefs = readAllRunnerPrefs()[accountId];
+        const serverLast = state.settingsByAccount[accountId] && state.settingsByAccount[accountId].LAST_TEMPLATE_ID;
+        const allowed = getTemplatesForAccount(accountId);
+        if (prefs && prefs.templateId && allowed.some(t => t.id === prefs.templateId)) {
+          return prefs.templateId;
+        }
+        if (serverLast && allowed.some(t => t.id === serverLast)) {
+          return serverLast;
+        }
+        const exclusive = allowed.find(t => t.accountId === accountId);
+        if (exclusive) return exclusive.id;
+        return allowed[0] ? allowed[0].id : '';
+      }
+
+      function renderCategoryFilterForAccount(accountId) {
+        const allowed = getTemplatesForAccount(accountId);
+        const exclusiveCount = allowed.filter(t => t.accountId === accountId).length;
+        const categories = Array.from(new Set(allowed.map(t => t.category))).sort();
+        const currentCat = elCategoryFilter.value;
+
+        elCategoryFilter.innerHTML = '';
+        const allOpt = document.createElement('option');
+        allOpt.value = 'ALL';
+        allOpt.textContent = 'Semua Kategori (' + allowed.length + ')';
+        elCategoryFilter.appendChild(allOpt);
+
+        if (exclusiveCount > 0) {
+          const ownOpt = document.createElement('option');
+          ownOpt.value = 'ACCOUNT_ONLY';
+          ownOpt.textContent = 'Khusus ' + getAccountDisplayName(accountId) + ' (' + exclusiveCount + ')';
+          elCategoryFilter.appendChild(ownOpt);
+        }
+
+        for (const c of categories) {
+          const count = allowed.filter(t => t.category === c).length;
+          const opt = document.createElement('option');
+          opt.value = c;
+          opt.textContent = c + ' (' + count + ')';
+          elCategoryFilter.appendChild(opt);
+        }
+
+        if (currentCat && (currentCat === 'ALL' || (currentCat === 'ACCOUNT_ONLY' && exclusiveCount > 0) || categories.includes(currentCat))) {
+          elCategoryFilter.value = currentCat;
+        } else {
+          elCategoryFilter.value = 'ALL';
+        }
+      }
+
+      function renderTemplateMeta() {
+        const id = elTemplateSelect.value;
+        const tmpl = state.templates.find(t => t.id === id);
+        if (!tmpl) {
+          elTemplateMeta.textContent = 'Tidak ada template yang cocok dengan pencarian.';
+          elEditTemplateBtn.disabled = true;
+          return;
+        }
+        elEditTemplateBtn.disabled = isCurrentAccountRunning();
+        elTemplateMeta.innerHTML = '';
+
+        const ownerLabel = tmpl.accountId
+          ? 'Khusus ' + getAccountDisplayName(tmpl.accountId) + ' (' + tmpl.accountId + ')'
+          : 'Umum (semua akun)';
+
+        const line1 = document.createElement('div');
+        const strong = document.createElement('strong');
+        strong.textContent = tmpl.name;
+        line1.appendChild(strong);
+        line1.appendChild(document.createTextNode(' (' + tmpl.category + ', ' + tmpl.stepsCount + ' step, profil: ' + tmpl.speedProfile + ')'));
+
+        const lineOwner = document.createElement('div');
+        lineOwner.style.marginTop = '4px';
+        lineOwner.textContent = 'Pemilik Preset: ' + ownerLabel;
+
+        const line2 = document.createElement('div');
+        line2.style.marginTop = '4px';
+        line2.textContent = tmpl.description || 'Tanpa deskripsi tambahan.';
+
+        const line3 = document.createElement('div');
+        line3.style.marginTop = '4px';
+        line3.textContent = 'URL: ' + (tmpl.questUrl || 'Tidak ditentukan');
+
+        elTemplateMeta.appendChild(line1);
+        elTemplateMeta.appendChild(lineOwner);
+        elTemplateMeta.appendChild(line2);
+        elTemplateMeta.appendChild(line3);
+      }
+
+      function renderTemplateDropdown(preferredId) {
+        const activeId = getSelectedAccountId();
+        const allowed = getTemplatesForAccount(activeId);
+        const cat = elCategoryFilter.value;
+        const q = elTemplateSearch.value.trim().toLowerCase();
+        const prev = preferredId || elTemplateSelect.value;
+
+        const filtered = allowed
+          .filter(t => {
+            if (cat === 'ACCOUNT_ONLY' && t.accountId !== activeId) return false;
+            if (cat !== 'ALL' && cat !== 'ACCOUNT_ONLY' && t.category !== cat) return false;
+            if (!q) return true;
+            return (
+              t.id.toLowerCase().includes(q) ||
+              t.name.toLowerCase().includes(q) ||
+              t.category.toLowerCase().includes(q)
+            );
+          })
+          .sort((a, b) => {
+            const aOwn = a.accountId === activeId ? 0 : 1;
+            const bOwn = b.accountId === activeId ? 0 : 1;
+            if (aOwn !== bOwn) return aOwn - bOwn;
+            return a.id.localeCompare(b.id);
+          });
+
+        elTemplateSelect.innerHTML = '';
+        if (filtered.length === 0) {
+          const opt = document.createElement('option');
+          opt.value = '';
+          opt.textContent = 'Tidak ada template yang cocok';
+          elTemplateSelect.appendChild(opt);
+          renderTemplateMeta();
+          return;
+        }
+
+        const accLabel = getAccountDisplayName(activeId);
+        for (const t of filtered) {
+          const opt = document.createElement('option');
+          opt.value = t.id;
+          const prefix = t.accountId === activeId ? '[Khusus ' + accLabel + '] ' : '[' + t.category + '] ';
+          opt.textContent = prefix + t.id + ' - ' + t.name;
+          elTemplateSelect.appendChild(opt);
+        }
+
+        const autoPreferred = getPreferredTemplateIdForAccount(activeId);
+        if (prev && filtered.some(t => t.id === prev)) {
+          elTemplateSelect.value = prev;
+        } else if (autoPreferred && filtered.some(t => t.id === autoPreferred)) {
+          elTemplateSelect.value = autoPreferred;
+        } else {
+          elTemplateSelect.value = filtered[0].id;
+        }
+
+        renderTemplateMeta();
+      }
+
+      async function loadTemplates(preferredId) {
+        try {
+          const res = await fetch('/api/templates');
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const data = await res.json();
+          state.templates = data.templates || [];
+          elFooterCount.textContent = 'Template terdeteksi: ' + state.templates.length;
+
+          renderCategoryFilterForAccount(getSelectedAccountId());
+          renderTemplateDropdown(preferredId);
+        } catch (err) {
+          elTemplateMeta.textContent = 'Gagal memuat daftar template: ' + err.message;
+        }
+      }
+
+      async function loadState() {
+        try {
+          const res = await fetch('/api/state?accountId=' + encodeURIComponent(getSelectedAccountId()));
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const data = await res.json();
+          if (data.jobs) state.jobs = { ...state.jobs, ...data.jobs };
+          if (data.schedules) state.schedules = { ...state.schedules, ...data.schedules };
+          if (data.settingsByAccount) state.settingsByAccount = { ...state.settingsByAccount, ...data.settingsByAccount };
+          if (data.statsByAccount) state.statsByAccount = { ...state.statsByAccount, ...data.statsByAccount };
+          renderAccounts(data.accounts);
+          const activeId = getSelectedAccountId();
+          const activeSettings = state.settingsByAccount[activeId] || data.settings;
+          renderSettings(activeSettings, false);
+          renderAccountStats();
+          renderJobState(data.jobs ? { jobs: data.jobs } : data.job);
+          renderScheduleState(data.schedules ? { schedules: data.schedules } : data.schedule);
+        } catch (err) {
+          elAccountsList.innerHTML = '<p class="notice error">Gagal memuat status server: ' + err.message + '</p>';
+        }
+      }
+
+      function appendLogDomLine(entry) {
+        let displayText = entry.text;
+        let lineClass = entry.stream || 'stdout';
+
+        if (state.logMode === 'simple') {
+          const simple = formatEntryForSimpleMode(entry);
+          if (!simple) return false;
+          displayText = simple.text;
+          lineClass = simple.cssClass;
+        }
+
+        if (state.logsCount === 0) {
+          elLogContainer.innerHTML = '';
+        }
+        state.logsCount++;
+        const line = document.createElement('div');
+        line.className = 'log-line ' + lineClass;
+
+        const timeSpan = document.createElement('span');
+        timeSpan.className = 'log-time';
+        const d = new Date(entry.ts || Date.now());
+        timeSpan.textContent = d.toTimeString().slice(0, 8);
+
+        line.appendChild(timeSpan);
+        line.appendChild(document.createTextNode(displayText));
+        elLogContainer.appendChild(line);
+
+        while (elLogContainer.children.length > 500) {
+          elLogContainer.removeChild(elLogContainer.firstChild);
+        }
+
+        if (state.autoScroll) {
+          elLogContainer.scrollTop = elLogContainer.scrollHeight;
+        }
+        return true;
+      }
+
+      function appendLogEntry(entry) {
+        if (!entry) return;
+        const targetAcc = entry.accountId || getSelectedAccountId();
+        if (targetAcc === 'all') {
+          const ids = state.accounts.length > 0 ? state.accounts.map(a => a.id) : [getSelectedAccountId()];
+          for (const id of ids) {
+            if (!state.logsByAccount[id]) state.logsByAccount[id] = [];
+            state.logsByAccount[id].push({ ...entry, accountId: id });
+            if (state.logsByAccount[id].length > 500) {
+              state.logsByAccount[id] = state.logsByAccount[id].slice(-500);
+            }
+          }
+          appendLogDomLine(entry);
+          return;
+        }
+
+        if (!state.logsByAccount[targetAcc]) state.logsByAccount[targetAcc] = [];
+        state.logsByAccount[targetAcc].push(entry);
+        if (state.logsByAccount[targetAcc].length > 500) {
+          state.logsByAccount[targetAcc] = state.logsByAccount[targetAcc].slice(-500);
+        }
+
+        if (targetAcc === getSelectedAccountId()) {
+          appendLogDomLine(entry);
+        }
+      }
+
+      function connectSse() {
+        const es = new EventSource('/api/logs/stream');
+        es.addEventListener('open', () => {
+          elSseStatus.textContent = 'Terhubung';
+        });
+        es.addEventListener('init', ev => {
+          try {
+            const payload = JSON.parse(ev.data);
+            if (payload.jobs) renderJobState({ jobs: payload.jobs });
+            else if (payload.job) renderJobState(payload.job);
+            if (payload.schedules) renderScheduleState({ schedules: payload.schedules });
+            else if (payload.schedule) renderScheduleState(payload.schedule);
+            if (payload.statsByAccount) {
+              state.statsByAccount = { ...state.statsByAccount, ...payload.statsByAccount };
+              renderAccountStats();
+            }
+            if (payload.logsByAccount && typeof payload.logsByAccount === 'object') {
+              state.logsByAccount = payload.logsByAccount;
+              renderLogBufferForSelectedAccount();
+            } else if (Array.isArray(payload.logs) && payload.logs.length > 0) {
+              const activeId = getSelectedAccountId();
+              state.logsByAccount[activeId] = payload.logs;
+              renderLogBufferForSelectedAccount();
+            }
+          } catch {}
+        });
+        es.addEventListener('log', ev => {
+          try {
+            appendLogEntry(JSON.parse(ev.data));
+          } catch {}
+        });
+        es.addEventListener('state', ev => {
+          try {
+            renderJobState(JSON.parse(ev.data));
+            loadState();
+          } catch {}
+        });
+        es.addEventListener('schedule', ev => {
+          try {
+            renderScheduleState(JSON.parse(ev.data));
+          } catch {}
+        });
+        es.addEventListener('stats', ev => {
+          try {
+            const payload = JSON.parse(ev.data);
+            if (payload.statsByAccount) {
+              state.statsByAccount = { ...state.statsByAccount, ...payload.statsByAccount };
+            } else if (payload.accountId && payload.stats) {
+              state.statsByAccount[payload.accountId] = payload.stats;
+            }
+            renderAccountStats();
+          } catch {}
+        });
+        es.addEventListener('logs_cleared', ev => {
+          try {
+            const data = JSON.parse(ev.data || '{}');
+            const clearedId = data.accountId || getSelectedAccountId();
+            state.logsByAccount[clearedId] = [];
+            if (clearedId === getSelectedAccountId()) {
+              state.logsCount = 0;
+              elLogContainer.innerHTML = '<div class="log-empty">Log akun ' + clearedId + ' dibersihkan. Siap menerima output berikutnya.</div>';
+            }
+          } catch {}
+        });
+        es.addEventListener('error', () => {
+          elSseStatus.textContent = 'Menyambung ulang...';
+        });
+      }
+
+      // Event bindings
+      elCategoryFilter.addEventListener('change', () => renderTemplateDropdown());
+      elTemplateSearch.addEventListener('input', () => renderTemplateDropdown());
+      elTemplateSelect.addEventListener('change', renderTemplateMeta);
+
+      document.getElementById('runner-form').addEventListener('submit', async ev => {
+        ev.preventDefault();
+        if (elScheduleToggle.checked) {
+          elSaveScheduleBtn.click();
+          return;
+        }
+        hideNotice(elRunnerNotice);
+        const accountId = elAccountSelect.value;
+        const templateId = elTemplateSelect.value;
+        const { runs, durationMinutes } = resolveStopParams();
+        const windowed = elWindowedCheck.checked;
+
+        if (!accountId || !templateId) {
+          showNotice(elRunnerNotice, 'error', 'Pilih akun dan template terlebih dahulu.');
+          return;
+        }
+
+        try {
+          const cpuDiet = elCpuDiet.checked;
+          const res = await fetch('/api/run', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind: 'workflow', accountId, templateId, runs, durationMinutes, windowed, cpuDiet }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Gagal menjalankan workflow.');
+          renderJobState(data.job);
+          const runText = runs === 0 ? 'tanpa batas' : runs + ' run';
+          const durText = durationMinutes > 0 ? ', durasi ' + durationMinutes + ' menit' : '';
+          showNotice(elRunnerNotice, 'success', 'Workflow ' + templateId + ' dimulai (' + runText + durText + ').');
+        } catch (err) {
+          showNotice(elRunnerNotice, 'error', err.message);
+        }
+      });
+
+      elSaveScheduleBtn.addEventListener('click', async () => {
+        hideNotice(elRunnerNotice);
+        const accountId = elAccountSelect.value;
+        const templateId = elTemplateSelect.value;
+        const { runs, durationMinutes } = resolveStopParams();
+        const windowed = elWindowedCheck.checked;
+        const startAt = elScheduleTimeInput.value;
+
+        if (!accountId || !templateId) {
+          showNotice(elRunnerNotice, 'error', 'Pilih akun dan template terlebih dahulu.');
+          return;
+        }
+        if (!startAt) {
+          showNotice(elRunnerNotice, 'error', 'Pilih tanggal dan jam mulai terlebih dahulu.');
+          return;
+        }
+
+        try {
+          const cpuDiet = elCpuDiet.checked;
+          const res = await fetch('/api/schedule', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind: 'workflow', accountId, templateId, runs, durationMinutes, windowed, cpuDiet, startAt }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Gagal menyimpan jadwal.');
+          renderScheduleState(data.schedule);
+          showNotice(elRunnerNotice, 'success', 'Jadwal berhasil disimpan.');
+        } catch (err) {
+          showNotice(elRunnerNotice, 'error', err.message);
+        }
+      });
+
+      elCancelScheduleBtn.addEventListener('click', async () => {
+        hideNotice(elRunnerNotice);
+        const accountId = getSelectedAccountId();
+        try {
+          const res = await fetch('/api/schedule/cancel', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId }),
+          });
+          const data = await res.json();
+          if (data.schedules) renderScheduleState({ schedules: data.schedules });
+          else if (data.schedule) renderScheduleState(data.schedule);
+          showNotice(elRunnerNotice, 'warn', data.cancelled ? 'Jadwal akun ' + accountId + ' dibatalkan.' : (data.message || 'Tidak ada jadwal aktif.'));
+        } catch (err) {
+          showNotice(elRunnerNotice, 'error', 'Gagal membatalkan jadwal: ' + err.message);
+        }
+      });
+
+      elStopBtn.addEventListener('click', async () => {
+        hideNotice(elRunnerNotice);
+        const accountId = getSelectedAccountId();
+        const label = getAccountDisplayName(accountId);
+        const currentJob = getJobFor(accountId);
+        const forceStop = Boolean(currentJob && currentJob.finishingAfterRun);
+        if (forceStop) {
+          if (!window.confirm('Run terakhir akun ' + label + ' sedang diselesaikan. Paksa hentikan sekarang juga?')) {
+            return;
+          }
+        }
+        try {
+          const res = await fetch('/api/stop', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId, force: forceStop }),
+          });
+          const data = await res.json();
+          if (data.jobs) {
+            renderJobState({ jobs: data.jobs });
+          } else if (data.job) {
+            renderJobState(data.job);
+          }
+          if (data.graceful) {
+            showNotice(
+              elRunnerNotice,
+              'warn',
+              'Permintaan berhenti dikirim ke akun ' + label + ' (' + accountId + '). Bot akan menyelesaikan battle hingga result screen lalu berhenti otomatis.'
+            );
+          } else {
+            showNotice(
+              elRunnerNotice,
+              'warn',
+              data.stopped ? 'Perintah stop langsung terkirim ke akun ' + label + ' (' + accountId + ').' : (data.message || 'Tidak ada proses aktif.')
+            );
+          }
+        } catch (err) {
+          showNotice(elRunnerNotice, 'error', 'Gagal menghentikan bot: ' + err.message);
+        }
+      });
+
+      document.getElementById('settings-form').addEventListener('submit', async ev => {
+        ev.preventDefault();
+        hideNotice(elSettingsNotice);
+        const accountId = getSelectedAccountId();
+        const payload = {
+          accountId,
+          SPEED_PROFILE: elSpeedProfile.value,
+          EXECUTION_MODE: elExecMode.value,
+          ANIMATION_SPEEDUP_ENABLED: elAnimEnabled.checked,
+          ANIMATION_SPEEDUP_SCALE: Number(elAnimScale.value),
+          TICKER_FPS: Number(elTickerFps.value),
+          ANIMATION_UNLOCK_LOCKS: elAnimUnlock.checked,
+          AUTO_MUTE_GAME: elCpuDiet.checked,
+        };
+
+        try {
+          const res = await fetch('/api/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Gagal menyimpan pengaturan.');
+          if (data.settingsByAccount) {
+            state.settingsByAccount = { ...state.settingsByAccount, ...data.settingsByAccount };
+          } else {
+            state.settingsByAccount[accountId] = data.settings;
+          }
+          state.settingsDirty = false;
+          renderSettings(data.settings, true);
+          showNotice(elSettingsNotice, 'success', 'Pengaturan akun ' + accountId + ' tersimpan dan berlaku pada run berikutnya.');
+        } catch (err) {
+          showNotice(elSettingsNotice, 'error', err.message);
+        }
+      });
+
+      async function triggerQuickKind(kind, label) {
+        hideNotice(elRunnerNotice);
+        const accountId = elAccountSelect.value;
+        const windowed = elWindowedCheck.checked;
+        if (!accountId) {
+          showNotice(elRunnerNotice, 'error', 'Pilih akun terlebih dahulu.');
+          return;
+        }
+        try {
+          const cpuDiet = elCpuDiet.checked;
+          const res = await fetch('/api/run', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind, accountId, windowed, cpuDiet }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Gagal menjalankan ' + label);
+          renderJobState(data.job);
+          showNotice(elRunnerNotice, 'success', label + ' dimulai pada akun ' + accountId + '.');
+        } catch (err) {
+          showNotice(elRunnerNotice, 'error', err.message);
+        }
+      }
+
+      elRunDailyBtn.addEventListener('click', () => triggerQuickKind('daily', 'Daily Pro Skip'));
+      elRunDailyHostBtn.addEventListener('click', () => triggerQuickKind('daily-host', 'Daily Host'));
+
+      elStandbyBtn.addEventListener('click', async () => {
+        hideNotice(elRunnerNotice);
+        const accountId = elAccountSelect.value || 'acc1';
+        try {
+          const res = await fetch('/api/standby', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Gagal mengaktifkan standby.');
+          showNotice(
+            elRunnerNotice,
+            data.success ? 'success' : 'warn',
+            data.success
+              ? 'Chrome port ' + data.port + ' masuk mode Standby (0% CPU).'
+              : 'Chrome port ' + data.port + ' tidak aktif atau sedang ada layar verifikasi.'
+          );
+          loadState();
+        } catch (err) {
+          showNotice(elRunnerNotice, 'error', err.message);
+        }
+      });
+
+      elCloseChromeBtn.addEventListener('click', async () => {
+        hideNotice(elRunnerNotice);
+        const accountId = elAccountSelect.value || 'acc1';
+        elCloseChromeBtn.disabled = true;
+        try {
+          const res = await fetch('/api/chrome/close', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Gagal menutup Chrome bot.');
+          if (previewEnabled) setPreviewEnabled(false);
+          showNotice(
+            elRunnerNotice,
+            data.closedCount > 0 ? 'success' : 'warn',
+            data.closedCount > 0
+              ? 'Berhasil menutup ' + data.closedCount + ' proses Chrome bot (port ' + data.port + '). RAM dibebaskan.'
+              : 'Tidak ada proses Chrome bot yang aktif di port ' + data.port + '.'
+          );
+          loadState();
+        } catch (err) {
+          showNotice(elRunnerNotice, 'error', err.message);
+        } finally {
+          elCloseChromeBtn.disabled = Boolean(state.job && state.job.running);
+        }
+      });
+
+      elRefreshBtn.addEventListener('click', () => {
+        loadState();
+        loadTemplates();
+      });
+
+      elResetStatsBtn.addEventListener('click', async () => {
+        const accountId = getSelectedAccountId();
+        const label = getAccountDisplayName(accountId);
+        if (!window.confirm('Reset seluruh statistik run, CAPTCHA, dan peta klik untuk akun ' + label + ' (' + accountId + ')?')) {
+          return;
+        }
+        try {
+          const res = await fetch('/api/stats/reset', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId, scope: 'all' }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Gagal mereset statistik.');
+          if (data.statsByAccount) {
+            state.statsByAccount = { ...state.statsByAccount, ...data.statsByAccount };
+          }
+          renderAccountStats();
+          showNotice(elRunnerNotice, 'warn', 'Statistik akun ' + label + ' telah direset ke 0.');
+        } catch (err) {
+          showNotice(elRunnerNotice, 'error', err.message);
+        }
+      });
+
+      function setClickmapOpen(open) {
+        const isOpen = Boolean(open);
+        elClickmapBody.classList.toggle('hidden', !isOpen);
+        elToggleClickmapBtn.textContent = isOpen ? 'Sembunyikan Peta' : 'Tampilkan Peta';
+        elToggleClickmapBtn.setAttribute('aria-expanded', String(isOpen));
+        localStorage.setItem('gbf_clickmap_open', String(isOpen));
+      }
+      setClickmapOpen(localStorage.getItem('gbf_clickmap_open') !== 'false');
+
+      elToggleClickmapBtn.addEventListener('click', () => {
+        const currentlyHidden = elClickmapBody.classList.contains('hidden');
+        setClickmapOpen(currentlyHidden);
+        if (currentlyHidden) {
+          renderAccountStats();
+        }
+      });
+
+      elResetClickmapBtn.addEventListener('click', async () => {
+        const accountId = getSelectedAccountId();
+        const label = getAccountDisplayName(accountId);
+        if (!window.confirm('Reset peta persebaran klik mouse untuk akun ' + label + ' saja? (Statistik run dan CAPTCHA tetap aman)')) {
+          return;
+        }
+        try {
+          const res = await fetch('/api/stats/reset', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId, scope: 'clicks' }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Gagal mereset peta klik.');
+          if (data.statsByAccount) {
+            state.statsByAccount = { ...state.statsByAccount, ...data.statsByAccount };
+          }
+          renderAccountStats();
+          showNotice(elRunnerNotice, 'warn', 'Peta persebaran klik akun ' + label + ' telah dibersihkan.');
+        } catch (err) {
+          showNotice(elRunnerNotice, 'error', err.message);
+        }
+      });
+
+      elLogModeBtn.addEventListener('click', () => {
+        state.logMode = state.logMode === 'simple' ? 'debug' : 'simple';
+        localStorage.setItem('gbf_log_mode', state.logMode);
+        updateLogModeButton();
+        renderLogBufferForSelectedAccount();
+      });
+
+      elAutoScrollBtn.addEventListener('click', () => {
+        state.autoScroll = !state.autoScroll;
+        elAutoScrollBtn.textContent = 'Auto-scroll: ' + (state.autoScroll ? 'ON' : 'OFF');
+        elAutoScrollBtn.setAttribute('aria-pressed', String(state.autoScroll));
+      });
+
+      elClearLogsBtn.addEventListener('click', async () => {
+        const accountId = getSelectedAccountId();
+        await fetch('/api/logs/clear', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ accountId }),
+        }).catch(() => null);
+      });
+
+      // Live Preview GBF controller (CDP Page.startScreencast -> Canvas + ImageBitmap.close() for flat RAM)
+      let previewEnabled = false;
+      let previewSource = null;
+      let previewFrameTimes = [];
+      let previewFpsTimer = null;
+      let previewLastStatus = null;
+      const previewCtx = elPreviewImg.getContext('2d', { alpha: false });
+      let previewDecoding = false;
+      let previewPendingB64 = null;
+
+      function base64ToJpegBlob(b64) {
+        const bin = atob(b64);
+        const len = bin.length;
+        const bytes = new Uint8Array(len);
+        for (let i = 0; i < len; i++) {
+          bytes[i] = bin.charCodeAt(i);
+        }
+        return new Blob([bytes], { type: 'image/jpeg' });
+      }
+
+      async function renderNextPreviewFrame() {
+        if (previewDecoding || !previewPendingB64 || !previewEnabled) return;
+        previewDecoding = true;
+        const b64 = previewPendingB64;
+        previewPendingB64 = null;
+        try {
+          const blob = base64ToJpegBlob(b64);
+          const bitmap = await createImageBitmap(blob);
+          try {
+            if (previewEnabled && previewCtx) {
+              if (elPreviewImg.width !== bitmap.width || elPreviewImg.height !== bitmap.height) {
+                elPreviewImg.width = bitmap.width;
+                elPreviewImg.height = bitmap.height;
+              }
+              previewCtx.drawImage(bitmap, 0, 0);
+              elPreviewImg.classList.remove('hidden');
+              elPreviewPlaceholder.classList.add('hidden');
+              previewFrameTimes.push(Date.now());
+            }
+          } finally {
+            bitmap.close();
+          }
+        } catch {}
+        previewDecoding = false;
+        if (previewPendingB64 && previewEnabled) {
+          renderNextPreviewFrame();
+        }
+      }
+
+      function setPreviewPlaceholder(msg) {
+        elPreviewImg.classList.add('hidden');
+        elPreviewPlaceholder.textContent = msg;
+        elPreviewPlaceholder.classList.remove('hidden');
+      }
+
+      function updatePreviewFpsBadge() {
+        if (!previewEnabled) {
+          elPreviewFpsBadge.textContent = 'OFF';
+          return;
+        }
+        if (previewLastStatus && !previewLastStatus.online) {
+          elPreviewFpsBadge.textContent = 'Offline';
+          return;
+        }
+        if (previewLastStatus && previewLastStatus.isStandby) {
+          elPreviewFpsBadge.textContent = 'Standby';
+          return;
+        }
+        const now = Date.now();
+        previewFrameTimes = previewFrameTimes.filter(ts => now - ts <= 1000);
+        const fps = previewFrameTimes.length;
+        elPreviewFpsBadge.textContent = fps > 0 ? fps + ' FPS' : 'Live (diam)';
+      }
+
+      function closePreviewStream() {
+        if (previewSource) {
+          previewSource.close();
+          previewSource = null;
+        }
+        if (previewFpsTimer) {
+          clearInterval(previewFpsTimer);
+          previewFpsTimer = null;
+        }
+        previewFrameTimes = [];
+        previewPendingB64 = null;
+      }
+
+      function connectPreviewStream() {
+        closePreviewStream();
+        if (!previewEnabled || document.hidden) return;
+
+        const accountId = elAccountSelect.value || 'acc1';
+        const mode = elPreviewFpsSelect.value || 'realtime';
+        const url = '/api/preview/stream?accountId=' + encodeURIComponent(accountId) + '&mode=' + encodeURIComponent(mode);
+
+        previewLastStatus = null;
+        elPreviewFpsBadge.textContent = 'Menyambung...';
+        previewSource = new EventSource(url);
+
+        previewSource.addEventListener('status', ev => {
+          if (!previewEnabled) return;
+          try {
+            const data = JSON.parse(ev.data);
+            previewLastStatus = data;
+            if (!data.online) {
+              setPreviewPlaceholder('Chrome belum berjalan di port ' + data.port + '. Klik Buka GBF (Headless) atau jalankan workflow.');
+              elPreviewUrlText.textContent = 'Chrome offline (port ' + data.port + ')';
+              updatePreviewFpsBadge();
+              return;
+            }
+            if (data.isStandby) {
+              setPreviewPlaceholder('Chrome dalam mode Standby (about:blank, 0% CPU). Klik Buka GBF (Headless) untuk membuka #mypage.');
+              elPreviewUrlText.textContent = 'about:blank (Standby 0% CPU)';
+              updatePreviewFpsBadge();
+              return;
+            }
+            elPreviewUrlText.textContent = data.url || 'Aktif';
+            updatePreviewFpsBadge();
+          } catch {}
+        });
+
+        previewSource.addEventListener('frame', ev => {
+          if (!previewEnabled || !ev.data) return;
+          previewPendingB64 = ev.data;
+          renderNextPreviewFrame();
+        });
+
+        previewSource.onerror = () => {
+          if (!previewEnabled) return;
+          elPreviewFpsBadge.textContent = 'Menyambung ulang...';
+        };
+
+        previewFpsTimer = setInterval(updatePreviewFpsBadge, 500);
+      }
+
+      function setPreviewEnabled(next) {
+        previewEnabled = Boolean(next);
+        elPreviewToggleBtn.textContent = previewEnabled ? 'Preview: ON' : 'Preview: OFF';
+        elPreviewToggleBtn.setAttribute('aria-pressed', String(previewEnabled));
+        if (previewEnabled) {
+          setPreviewPlaceholder('Menyambung ke Chrome CDP Screencast...');
+          connectPreviewStream();
+        } else {
+          closePreviewStream();
+          previewLastStatus = null;
+          setPreviewPlaceholder('Live Preview sedang nonaktif. Klik Preview: OFF untuk memantau layar GBF secara real-time saat Chrome berjalan di background (Headless) atau di-minimize.');
+          elPreviewUrlText.textContent = 'Preview nonaktif';
+          updatePreviewFpsBadge();
+        }
+      }
+
+      elPreviewToggleBtn.addEventListener('click', () => setPreviewEnabled(!previewEnabled));
+      elPreviewFpsSelect.addEventListener('change', () => {
+        if (previewEnabled) connectPreviewStream();
+      });
+      elAccountSelect.addEventListener('change', () => {
+        switchActiveAccount(elAccountSelect.value);
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (!previewEnabled) return;
+        if (document.hidden) {
+          closePreviewStream();
+        } else {
+          connectPreviewStream();
+        }
+      });
+
+      // Persist Windowed vs Headless preference
+      const savedWindowed = localStorage.getItem('gbf_windowed_mode');
+      if (savedWindowed === 'false') {
+        elWindowedCheck.checked = false;
+      } else if (savedWindowed === 'true') {
+        elWindowedCheck.checked = true;
+      }
+      elWindowedCheck.addEventListener('change', () => {
+        localStorage.setItem('gbf_windowed_mode', String(elWindowedCheck.checked));
+      });
+
+      elPreviewOpenBtn.addEventListener('click', async () => {
+        hideNotice(elPreviewNotice);
+        const accountId = elAccountSelect.value || 'acc1';
+        elPreviewOpenBtn.disabled = true;
+        showNotice(elPreviewNotice, 'warn', 'Membuka GBF (#mypage) dalam mode Headless di background...');
+        try {
+          const res = await fetch('/api/preview/open', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId, windowed: false }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Gagal membuka GBF.');
+          elWindowedCheck.checked = false;
+          localStorage.setItem('gbf_windowed_mode', 'false');
+          showNotice(
+            elPreviewNotice,
+            'success',
+            'GBF aktif di Chrome Headless port ' + data.port + '. Opsi jendela Chrome otomatis dimatikan agar workflow tetap jalan di background.'
+          );
+          if (!previewEnabled) setPreviewEnabled(true);
+          else connectPreviewStream();
+          loadState();
+        } catch (err) {
+          showNotice(elPreviewNotice, 'error', err.message);
+        } finally {
+          elPreviewOpenBtn.disabled = false;
+        }
+      });
+
+      elPreviewImg.addEventListener('click', async ev => {
+        hideNotice(elPreviewNotice);
+        const rect = elPreviewImg.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const xRatio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+        const yRatio = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
+        const accountId = elAccountSelect.value || 'acc1';
+        try {
+          const res = await fetch('/api/preview/click', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId, xRatio, yRatio }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Gagal meneruskan klik.');
+          showNotice(elPreviewNotice, 'success', 'Klik dikirim ke koordinat (' + data.x + ', ' + data.y + ').');
+        } catch (err) {
+          showNotice(elPreviewNotice, 'error', err.message);
+        }
+      });
+
+      elPreviewTypeForm.addEventListener('submit', async ev => {
+        ev.preventDefault();
+        hideNotice(elPreviewNotice);
+        const text = elPreviewTextInput.value;
+        if (!text) return;
+        const accountId = elAccountSelect.value || 'acc1';
+        try {
+          const res = await fetch('/api/preview/type', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId, text, pressEnter: false }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Gagal mengirim teks.');
+          elPreviewTextInput.value = '';
+          showNotice(elPreviewNotice, 'success', 'Teks berhasil dikirim ke Chrome.');
+        } catch (err) {
+          showNotice(elPreviewNotice, 'error', err.message);
+        }
+      });
+
+      elPreviewEnterBtn.addEventListener('click', async () => {
+        hideNotice(elPreviewNotice);
+        const accountId = elAccountSelect.value || 'acc1';
+        try {
+          const res = await fetch('/api/preview/type', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ accountId, text: '', pressEnter: true }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Gagal mengirim Enter.');
+          showNotice(elPreviewNotice, 'success', 'Tombol Enter dikirim ke Chrome.');
+        } catch (err) {
+          showNotice(elPreviewNotice, 'error', err.message);
+        }
+      });
+
+      // Accessible Modal: Open, Escape to close, restore focus
+      async function openTemplateModal() {
+        const id = elTemplateSelect.value;
+        if (!id) return;
+        state.lastFocusBeforeModal = document.activeElement;
+        hideNotice(elModalNotice);
+        elModalId.value = id;
+        elModalJson.value = 'Memuat isi JSON...';
+        elModal.classList.remove('hidden');
+        elCloseModalBtn.focus();
+
+        try {
+          const res = await fetch('/api/templates/' + encodeURIComponent(id));
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Gagal memuat template.');
+          elModalJson.value = data.raw;
+        } catch (err) {
+          elModalJson.value = '';
+          showNotice(elModalNotice, 'error', err.message);
+        }
+      }
+
+      function closeTemplateModal() {
+        elModal.classList.add('hidden');
+        if (state.lastFocusBeforeModal && typeof state.lastFocusBeforeModal.focus === 'function') {
+          state.lastFocusBeforeModal.focus();
+        }
+      }
+
+      elEditTemplateBtn.addEventListener('click', openTemplateModal);
+      elCloseModalBtn.addEventListener('click', closeTemplateModal);
+      elModal.addEventListener('click', ev => {
+        if (ev.target === elModal) closeTemplateModal();
+      });
+      document.addEventListener('keydown', ev => {
+        if (ev.key === 'Escape' && !elModal.classList.contains('hidden')) {
+          closeTemplateModal();
+        }
+      });
+
+      elFormatJsonBtn.addEventListener('click', () => {
+        hideNotice(elModalNotice);
+        try {
+          const parsed = JSON.parse(elModalJson.value);
+          elModalJson.value = JSON.stringify(parsed, null, 2);
+          showNotice(elModalNotice, 'success', 'Format JSON valid dan sudah dirapikan.');
+        } catch (err) {
+          showNotice(elModalNotice, 'error', 'JSON tidak valid: ' + err.message);
+        }
+      });
+
+      elSaveTemplateBtn.addEventListener('click', async () => {
+        hideNotice(elModalNotice);
+        const id = elModalId.value.trim();
+        if (!id) {
+          showNotice(elModalNotice, 'error', 'Nama file template tidak boleh kosong.');
+          return;
+        }
+
+        try {
+          const res = await fetch('/api/templates/' + encodeURIComponent(id), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ raw: elModalJson.value }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            const detailText = Array.isArray(data.details) ? ' ' + data.details.join(' | ') : '';
+            throw new Error((data.error || 'Validasi gagal.') + detailText);
+          }
+          const warnText = Array.isArray(data.warnings) && data.warnings.length > 0
+            ? ' Catatan: ' + data.warnings.join(' | ')
+            : '';
+          showNotice(elModalNotice, 'success', 'Template "' + data.id + '" valid dan tersimpan.' + warnText);
+          await loadTemplates(data.id);
+        } catch (err) {
+          showNotice(elModalNotice, 'error', err.message);
+        }
+      });
+
+      // Boot
+      Promise.all([loadState(), loadTemplates()]).then(() => {
+        loadRunnerPrefsForAccount(getSelectedAccountId());
+        syncWindowedLockWithCpuDiet();
+        applyRunningInputLocks(isCurrentAccountRunning());
+      });
+      connectSse();
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,2454 @@
+// src/dashboard/server.ts
+import Fastify, { FastifyRequest, FastifyReply } from 'fastify';
+import fastifyCors from '@fastify/cors';
+import fs from 'fs';
+import path from 'path';
+import net from 'net';
+import { spawn, ChildProcess, execSync } from 'child_process';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+import { AccountRegistry } from '../auth/account-registry.js';
+import { CdpConnectionManager } from '../cdp-connection.js';
+import { validateWorkflowTemplate } from '../templates/template-schema.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '../..');
+const TEMPLATES_DIR = path.join(ROOT_DIR, 'templates');
+const LOGS_DIR = path.join(ROOT_DIR, 'logs');
+const ENV_PATH = path.join(ROOT_DIR, '.env');
+const ACCOUNT_SETTINGS_PATH = path.join(ROOT_DIR, 'data', 'dashboard-account-settings.json');
+const ACCOUNT_STATS_PATH = path.join(ROOT_DIR, 'data', 'dashboard-account-stats.json');
+const DASHBOARD_HTML_PATH = path.join(ROOT_DIR, 'public', 'dashboard.html');
+
+export interface LogEntry {
+  id: number;
+  ts: number;
+  accountId: string; // specific accountId (e.g. 'acc1') or 'all' for global system messages
+  stream: 'stdout' | 'stderr' | 'system';
+  text: string;
+}
+
+export interface ActiveJobState {
+  running: boolean;
+  kind: 'workflow' | 'daily' | 'daily-host' | null;
+  accountId: string;
+  templateId: string | null;
+  runs: number | null; // 0 = infinite
+  durationMinutes: number | null;
+  stopAt: number | null;
+  finishingAfterRun: boolean;
+  windowed: boolean;
+  pid: number | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+  exitCode: number | null;
+  currentRun: number;
+  completedRuns: number;
+  lastEnemyLine: string | null;
+  lastHonors: string | null;
+  captchaDetected: boolean;
+}
+
+export interface ScheduledJobState {
+  active: boolean;
+  scheduledAt: number | null;
+  kind: 'workflow' | 'daily' | 'daily-host' | null;
+  accountId: string;
+  templateId: string | null;
+  runs: number; // 0 = infinite
+  durationMinutes: number;
+  windowed: boolean;
+}
+
+export interface EditableSettings {
+  SPEED_PROFILE: 'stealth' | 'fast' | 'turbo';
+  EXECUTION_MODE: 'hybrid' | 'dom';
+  ANIMATION_SPEEDUP_ENABLED: boolean;
+  ANIMATION_SPEEDUP_SCALE: number;
+  TICKER_FPS: number;
+  ANIMATION_UNLOCK_LOCKS: boolean;
+  AUTO_MUTE_GAME: boolean;
+  LAST_TEMPLATE_ID?: string;
+}
+
+export interface CaptchaStatEvent {
+  ts: number;
+  runsSincePrev: number;
+  activeMsSincePrev: number;
+  templateId: string | null;
+}
+
+export interface AccountClickStats {
+  totalClicks: number;
+  hybridClicks: number;
+  domClicks: number;
+  sumOffsetDist: number;
+  offsetCount: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  lastClickAt?: number | null;
+  /** Ring buffer of last 1,500 clicks: [xNorm (0..1), yNorm (0..1), dxPx, dyPx, isHybrid (1|0)] */
+  recentPoints: Array<[number, number, number, number, number]>;
+}
+
+export interface AccountLifetimeStats {
+  totalSessions: number;
+  totalRuns: number;
+  totalActiveMs: number;
+  totalCaptchas: number;
+  runsSinceLastCaptcha: number;
+  activeMsSinceLastCaptcha: number;
+  lastCaptchaAt: number | null;
+  lastRunAt: number | null;
+  captchaEvents: CaptchaStatEvent[];
+  clickStats: AccountClickStats;
+  seededFromLogs?: boolean;
+}
+
+const MAX_LOG_LINES = 500;
+const MAX_CLICK_POINTS = 1500;
+const CLICK_TELEMETRY_PREFIX = '__GBF_CLICK__';
+let nextLogId = 1;
+const logBuffers = new Map<string, LogEntry[]>();
+const activeProcs = new Map<string, ChildProcess>();
+const durationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const scheduleTickers = new Map<string, ReturnType<typeof setInterval>>();
+const clickFlushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const clickBroadcastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const jobStates = new Map<string, ActiveJobState>();
+const scheduleStates = new Map<string, ScheduledJobState>();
+const statsCache = new Map<string, AccountLifetimeStats>();
+const sseClients = new Set<FastifyReply>();
+let statsInitialized = false;
+
+function createEmptyClickStats(): AccountClickStats {
+  return {
+    totalClicks: 0,
+    hybridClicks: 0,
+    domClicks: 0,
+    sumOffsetDist: 0,
+    offsetCount: 0,
+    viewportWidth: 600,
+    viewportHeight: 960,
+    lastClickAt: null,
+    recentPoints: [],
+  };
+}
+
+function normalizeClickStats(raw: any): AccountClickStats {
+  const base = createEmptyClickStats();
+  if (!raw || typeof raw !== 'object') return base;
+  const pts: Array<[number, number, number, number, number]> = [];
+  if (Array.isArray(raw.recentPoints)) {
+    for (const item of raw.recentPoints.slice(-MAX_CLICK_POINTS)) {
+      if (Array.isArray(item) && item.length >= 2) {
+        const xn = Number(item[0]);
+        const yn = Number(item[1]);
+        const dx = Number(item[2] ?? 0);
+        const dy = Number(item[3] ?? 0);
+        const isHybrid = item.length >= 5 ? (Number(item[4]) === 0 ? 0 : 1) : 1;
+        if (Number.isFinite(xn) && Number.isFinite(yn)) {
+          pts.push([
+            Math.max(0, Math.min(1, xn)),
+            Math.max(0, Math.min(1, yn)),
+            Number.isFinite(dx) ? dx : 0,
+            Number.isFinite(dy) ? dy : 0,
+            isHybrid,
+          ]);
+        }
+      }
+    }
+  }
+  return {
+    totalClicks: Math.max(0, Number(raw.totalClicks || 0) || 0),
+    hybridClicks: Math.max(0, Number(raw.hybridClicks || 0) || 0),
+    domClicks: Math.max(0, Number(raw.domClicks || 0) || 0),
+    sumOffsetDist: Math.max(0, Number(raw.sumOffsetDist || 0) || 0),
+    offsetCount: Math.max(0, Number(raw.offsetCount || 0) || 0),
+    viewportWidth: Math.max(100, Number(raw.viewportWidth || 600) || 600),
+    viewportHeight: Math.max(100, Number(raw.viewportHeight || 960) || 960),
+    lastClickAt: typeof raw.lastClickAt === 'number' ? raw.lastClickAt : null,
+    recentPoints: pts,
+  };
+}
+
+function createEmptyAccountStats(): AccountLifetimeStats {
+  return {
+    totalSessions: 0,
+    totalRuns: 0,
+    totalActiveMs: 0,
+    totalCaptchas: 0,
+    runsSinceLastCaptcha: 0,
+    activeMsSinceLastCaptcha: 0,
+    lastCaptchaAt: null,
+    lastRunAt: null,
+    captchaEvents: [],
+    clickStats: createEmptyClickStats(),
+    seededFromLogs: true,
+  };
+}
+
+function persistAllAccountStats(): void {
+  try {
+    const dir = path.dirname(ACCOUNT_STATS_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const out: Record<string, AccountLifetimeStats> = {};
+    for (const [id, st] of statsCache.entries()) {
+      out[id] = st;
+    }
+    fs.writeFileSync(ACCOUNT_STATS_PATH, JSON.stringify(out, null, 2) + '\n', 'utf-8');
+  } catch {}
+}
+
+function seedStatsFromExistingLogs(): void {
+  if (!fs.existsSync(LOGS_DIR)) return;
+  let files: string[] = [];
+  try {
+    files = fs.readdirSync(LOGS_DIR).filter(f => f.startsWith('workflow-') && f.endsWith('.jsonl')).sort();
+  } catch {
+    return;
+  }
+
+  for (const file of files) {
+    try {
+      const content = fs.readFileSync(path.join(LOGS_DIR, file), 'utf-8');
+      const lines = content.split(/\r?\n/);
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        let rec: any;
+        try {
+          rec = JSON.parse(trimmed);
+        } catch {
+          continue;
+        }
+        const accId = String(rec.accountId || '').trim();
+        if (!accId) continue;
+        let st = statsCache.get(accId);
+        if (!st) {
+          st = createEmptyAccountStats();
+          statsCache.set(accId, st);
+        }
+        const durMs = Math.max(0, Number(rec.durationMs || 0) || 0);
+        const ts = rec.timestamp ? Date.parse(rec.timestamp) : 0;
+        if (Number(rec.runNumber) === 1) {
+          st.totalSessions += 1;
+        }
+        if (String(rec.status || '').toUpperCase() === 'CAPTCHA') {
+          st.totalCaptchas += 1;
+          st.captchaEvents.push({
+            ts: Number.isFinite(ts) && ts > 0 ? ts : Date.now(),
+            runsSincePrev: st.runsSinceLastCaptcha,
+            activeMsSincePrev: st.activeMsSinceLastCaptcha,
+            templateId: rec.templateName || null,
+          });
+          if (st.captchaEvents.length > 100) st.captchaEvents = st.captchaEvents.slice(-100);
+          st.lastCaptchaAt = Number.isFinite(ts) && ts > 0 ? ts : st.lastCaptchaAt;
+          st.runsSinceLastCaptcha = 0;
+          st.activeMsSinceLastCaptcha = 0;
+        } else {
+          st.totalRuns += 1;
+          st.totalActiveMs += durMs;
+          st.runsSinceLastCaptcha += 1;
+          st.activeMsSinceLastCaptcha += durMs;
+          if (Number.isFinite(ts) && ts > (st.lastRunAt || 0)) {
+            st.lastRunAt = ts;
+          }
+        }
+      }
+    } catch {}
+  }
+}
+
+function ensureStatsLoaded(): void {
+  if (statsInitialized) return;
+  statsInitialized = true;
+
+  if (fs.existsSync(ACCOUNT_STATS_PATH)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(ACCOUNT_STATS_PATH, 'utf-8'));
+      if (parsed && typeof parsed === 'object') {
+        for (const [id, raw] of Object.entries(parsed)) {
+          const base = createEmptyAccountStats();
+          const r = (raw as any) || {};
+          statsCache.set(id, {
+            ...base,
+            totalSessions: Math.max(0, Number(r.totalSessions || 0) || 0),
+            totalRuns: Math.max(0, Number(r.totalRuns || 0) || 0),
+            totalActiveMs: Math.max(0, Number(r.totalActiveMs || 0) || 0),
+            totalCaptchas: Math.max(0, Number(r.totalCaptchas || 0) || 0),
+            runsSinceLastCaptcha: Math.max(0, Number(r.runsSinceLastCaptcha || 0) || 0),
+            activeMsSinceLastCaptcha: Math.max(0, Number(r.activeMsSinceLastCaptcha || 0) || 0),
+            lastCaptchaAt: typeof r.lastCaptchaAt === 'number' ? r.lastCaptchaAt : null,
+            lastRunAt: typeof r.lastRunAt === 'number' ? r.lastRunAt : null,
+            captchaEvents: Array.isArray(r.captchaEvents) ? r.captchaEvents.slice(-100) : [],
+            clickStats: normalizeClickStats(r.clickStats),
+            seededFromLogs: true,
+          });
+        }
+      }
+    } catch {}
+  } else {
+    seedStatsFromExistingLogs();
+    persistAllAccountStats();
+  }
+}
+
+function getOrCreateAccountStats(accountId: string): AccountLifetimeStats {
+  ensureStatsLoaded();
+  let st = statsCache.get(accountId);
+  if (!st) {
+    st = createEmptyAccountStats();
+    statsCache.set(accountId, st);
+  }
+  return st;
+}
+
+function getAllStatsRecord(): Record<string, AccountLifetimeStats> {
+  ensureStatsLoaded();
+  const accounts = AccountRegistry.loadAccounts();
+  for (const acc of accounts) {
+    getOrCreateAccountStats(acc.id);
+  }
+  const out: Record<string, AccountLifetimeStats> = {};
+  for (const [id, st] of statsCache.entries()) {
+    out[id] = st;
+  }
+  return out;
+}
+
+function recordSessionStartStat(accountId: string): void {
+  const st = getOrCreateAccountStats(accountId);
+  st.totalSessions += 1;
+  persistAllAccountStats();
+  broadcastEvent('stats', { accountId, stats: st, statsByAccount: getAllStatsRecord() });
+}
+
+function recordRunCompletedStat(accountId: string, durationMs: number): void {
+  const st = getOrCreateAccountStats(accountId);
+  const safeDur = Math.max(0, Math.round(durationMs));
+  st.totalRuns += 1;
+  st.totalActiveMs += safeDur;
+  st.runsSinceLastCaptcha += 1;
+  st.activeMsSinceLastCaptcha += safeDur;
+  st.lastRunAt = Date.now();
+  persistAllAccountStats();
+  broadcastEvent('stats', { accountId, stats: st, statsByAccount: getAllStatsRecord() });
+}
+
+function recordCaptchaStat(accountId: string, templateId: string | null): void {
+  const st = getOrCreateAccountStats(accountId);
+  const now = Date.now();
+  // Deduplicate multiple log lines from the same CAPTCHA screen (60s cooldown)
+  if (st.lastCaptchaAt && now - st.lastCaptchaAt < 60_000) {
+    return;
+  }
+  st.totalCaptchas += 1;
+  st.captchaEvents.push({
+    ts: now,
+    runsSincePrev: st.runsSinceLastCaptcha,
+    activeMsSincePrev: st.activeMsSinceLastCaptcha,
+    templateId,
+  });
+  if (st.captchaEvents.length > 100) {
+    st.captchaEvents = st.captchaEvents.slice(-100);
+  }
+  st.lastCaptchaAt = now;
+  st.runsSinceLastCaptcha = 0;
+  st.activeMsSinceLastCaptcha = 0;
+  persistAllAccountStats();
+  broadcastEvent('stats', { accountId, stats: st, statsByAccount: getAllStatsRecord() });
+}
+
+function flushClickStats(accountId: string): void {
+  const bt = clickBroadcastTimers.get(accountId);
+  if (bt) {
+    clearTimeout(bt);
+    clickBroadcastTimers.delete(accountId);
+  }
+  const t = clickFlushTimers.get(accountId);
+  if (t) {
+    clearTimeout(t);
+    clickFlushTimers.delete(accountId);
+  }
+  const st = statsCache.get(accountId);
+  if (!st) return;
+  persistAllAccountStats();
+  broadcastEvent('stats', { accountId, stats: st, statsByAccount: getAllStatsRecord() });
+}
+
+function recordClickTelemetry(accountId: string, rawLine: string): void {
+  const jsonPart = rawLine.slice(CLICK_TELEMETRY_PREFIX.length).trim();
+  if (!jsonPart) return;
+  let parsed: any;
+  try {
+    parsed = JSON.parse(jsonPart);
+  } catch {
+    return;
+  }
+
+  const st = getOrCreateAccountStats(accountId);
+  if (!st.clickStats) {
+    st.clickStats = createEmptyClickStats();
+  }
+  const cs = st.clickStats;
+  cs.totalClicks += 1;
+  cs.lastClickAt = Date.now();
+
+  const isDom = parsed.m === 'dom';
+  if (isDom) {
+    cs.domClicks += 1;
+  } else {
+    cs.hybridClicks += 1;
+  }
+
+  const x = Number(parsed.x);
+  const y = Number(parsed.y);
+  if (Number.isFinite(x) && Number.isFinite(y)) {
+    const ox = Number.isFinite(Number(parsed.ox)) ? Number(parsed.ox) : 0;
+    const oy = Number.isFinite(Number(parsed.oy)) ? Number(parsed.oy) : 0;
+    const vw = Math.max(100, Number(parsed.vw) || cs.viewportWidth || 600);
+    const vh = Math.max(100, Number(parsed.vh) || cs.viewportHeight || 960);
+    cs.viewportWidth = vw;
+    cs.viewportHeight = vh;
+
+    const xNorm = Number(Math.max(0, Math.min(1, (x - ox) / vw)).toFixed(4));
+    const yNorm = Number(Math.max(0, Math.min(1, (y - oy) / vh)).toFixed(4));
+    const dx = Number(parsed.dx);
+    const dy = Number(parsed.dy);
+    const safeDx = !isDom && Number.isFinite(dx) ? Number(dx.toFixed(1)) : 0;
+    const safeDy = !isDom && Number.isFinite(dy) ? Number(dy.toFixed(1)) : 0;
+    if (!isDom) {
+      cs.sumOffsetDist += Math.hypot(safeDx, safeDy);
+      cs.offsetCount += 1;
+    }
+    cs.recentPoints.push([xNorm, yNorm, safeDx, safeDy, isDom ? 0 : 1]);
+    if (cs.recentPoints.length > MAX_CLICK_POINTS) {
+      cs.recentPoints.splice(0, cs.recentPoints.length - MAX_CLICK_POINTS);
+    }
+  }
+
+  // Real-time UI broadcast (350ms batching) decoupled from disk persist (3000ms)
+  if (!clickBroadcastTimers.has(accountId)) {
+    const bTimer = setTimeout(() => {
+      clickBroadcastTimers.delete(accountId);
+      const cur = statsCache.get(accountId);
+      if (cur) {
+        broadcastEvent('stats', { accountId, stats: cur, statsByAccount: getAllStatsRecord() });
+      }
+    }, 350);
+    clickBroadcastTimers.set(accountId, bTimer);
+  }
+
+  if (!clickFlushTimers.has(accountId)) {
+    const timer = setTimeout(() => {
+      clickFlushTimers.delete(accountId);
+      persistAllAccountStats();
+    }, 3000);
+    clickFlushTimers.set(accountId, timer);
+  }
+}
+
+function getStopSignalPath(accountId: string): string {
+  const safeId = accountId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return path.join(ROOT_DIR, 'data', `.stop-after-run-${safeId}.flag`);
+}
+
+function clearStopSignalFile(accountId: string): void {
+  try {
+    const p = getStopSignalPath(accountId);
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+  } catch {}
+}
+
+function createEmptyJobState(accountId: string): ActiveJobState {
+  return {
+    running: false,
+    kind: null,
+    accountId,
+    templateId: null,
+    runs: null,
+    durationMinutes: null,
+    stopAt: null,
+    finishingAfterRun: false,
+    windowed: true,
+    pid: null,
+    startedAt: null,
+    finishedAt: null,
+    exitCode: null,
+    currentRun: 0,
+    completedRuns: 0,
+    lastEnemyLine: null,
+    lastHonors: null,
+    captchaDetected: false,
+  };
+}
+
+function createEmptyScheduleState(accountId: string): ScheduledJobState {
+  return {
+    active: false,
+    scheduledAt: null,
+    kind: null,
+    accountId,
+    templateId: null,
+    runs: 0,
+    durationMinutes: 0,
+    windowed: true,
+  };
+}
+
+function getOrCreateJobState(accountId: string): ActiveJobState {
+  let st = jobStates.get(accountId);
+  if (!st) {
+    st = createEmptyJobState(accountId);
+    jobStates.set(accountId, st);
+  }
+  return st;
+}
+
+function getOrCreateScheduleState(accountId: string): ScheduledJobState {
+  let sc = scheduleStates.get(accountId);
+  if (!sc) {
+    sc = createEmptyScheduleState(accountId);
+    scheduleStates.set(accountId, sc);
+  }
+  return sc;
+}
+
+function getOrCreateLogBuffer(accountId: string): LogEntry[] {
+  let buf = logBuffers.get(accountId);
+  if (!buf) {
+    buf = [];
+    logBuffers.set(accountId, buf);
+  }
+  return buf;
+}
+
+function getAllJobsRecord(): Record<string, ActiveJobState> {
+  const accounts = AccountRegistry.loadAccounts();
+  for (const acc of accounts) {
+    getOrCreateJobState(acc.id);
+  }
+  const out: Record<string, ActiveJobState> = {};
+  for (const [id, st] of jobStates.entries()) {
+    out[id] = st;
+  }
+  return out;
+}
+
+function getAllSchedulesRecord(): Record<string, ScheduledJobState> {
+  const accounts = AccountRegistry.loadAccounts();
+  for (const acc of accounts) {
+    getOrCreateScheduleState(acc.id);
+  }
+  const out: Record<string, ScheduledJobState> = {};
+  for (const [id, sc] of scheduleStates.entries()) {
+    out[id] = sc;
+  }
+  return out;
+}
+
+function getAllLogsRecord(limitPerAccount = 150): Record<string, LogEntry[]> {
+  const accounts = AccountRegistry.loadAccounts();
+  for (const acc of accounts) {
+    getOrCreateLogBuffer(acc.id);
+  }
+  const out: Record<string, LogEntry[]> = {};
+  for (const [id, buf] of logBuffers.entries()) {
+    out[id] = buf.slice(-limitPerAccount);
+  }
+  return out;
+}
+
+function clearDurationTimer(accountId: string): void {
+  const timer = durationTimers.get(accountId);
+  if (timer) {
+    clearTimeout(timer);
+    durationTimers.delete(accountId);
+  }
+}
+
+function clearSchedule(accountId: string): void {
+  const ticker = scheduleTickers.get(accountId);
+  if (ticker) {
+    clearInterval(ticker);
+    scheduleTickers.delete(accountId);
+  }
+  const sc = getOrCreateScheduleState(accountId);
+  sc.active = false;
+  sc.scheduledAt = null;
+  sc.kind = null;
+  sc.templateId = null;
+  sc.runs = 0;
+  sc.durationMinutes = 0;
+  sc.windowed = true;
+  broadcastEvent('schedule', { accountId, schedule: sc, schedules: getAllSchedulesRecord() });
+}
+
+function broadcastEvent(event: string, payload: unknown): void {
+  const frame = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const reply of sseClients) {
+    try {
+      reply.raw.write(frame);
+    } catch {
+      sseClients.delete(reply);
+    }
+  }
+}
+
+function appendLog(accountId: string, stream: LogEntry['stream'], rawLine: string): void {
+  const text = rawLine.replace(/\r$/, '');
+  if (!text) return;
+
+  const entry: LogEntry = {
+    id: nextLogId++,
+    ts: Date.now(),
+    accountId,
+    stream,
+    text,
+  };
+
+  if (accountId === 'all') {
+    const accounts = AccountRegistry.loadAccounts();
+    const targetIds = accounts.length > 0 ? accounts.map(a => a.id) : ['acc1'];
+    for (const id of targetIds) {
+      const buf = getOrCreateLogBuffer(id);
+      buf.push({ ...entry, accountId: id });
+      if (buf.length > MAX_LOG_LINES) {
+        logBuffers.set(id, buf.slice(buf.length - MAX_LOG_LINES));
+      }
+    }
+    broadcastEvent('log', entry);
+    return;
+  }
+
+  const buf = getOrCreateLogBuffer(accountId);
+  buf.push(entry);
+  if (buf.length > MAX_LOG_LINES) {
+    logBuffers.set(accountId, buf.slice(buf.length - MAX_LOG_LINES));
+  }
+
+  const st = getOrCreateJobState(accountId);
+  let stateChanged = false;
+
+  // Parse real progress markers from runner stdout for this specific account
+  const runMatch = text.match(/\[Run (\d+)\]\s+Initiating Workflow Run/i);
+  if (runMatch) {
+    st.currentRun = Number(runMatch[1]) || st.currentRun;
+    stateChanged = true;
+  }
+  const doneMatch = text.match(/Overall:\s*(\d+)\s*\//i) || text.match(/\[Run\s+(\d+)\]\s+Completed in/i);
+  if (doneMatch) {
+    const doneNum = Number(doneMatch[1]);
+    if (Number.isFinite(doneNum) && doneNum > st.completedRuns) {
+      st.completedRuns = doneNum;
+      stateChanged = true;
+      const durSecMatch = text.match(/Completed in\s+([\d.]+)s/i);
+      const durMs = durSecMatch ? Math.round(Number(durSecMatch[1]) * 1000) : 0;
+      recordRunCompletedStat(accountId, durMs);
+    }
+  }
+  if (text.includes('[Combat:Enemy]')) {
+    st.lastEnemyLine = text.replace(/^.*\[Combat:Enemy\]\s*/, '').trim();
+    stateChanged = true;
+  }
+  const honorMatch = text.match(/Honors:\s*([\d,]+\s*pt)/i);
+  if (honorMatch && honorMatch[1] !== '0 pt') {
+    st.lastHonors = honorMatch[1];
+    stateChanged = true;
+  }
+  if (
+    !/Stop on CAPTCHA:/i.test(text) &&
+    /Verification Challenge\s*\/\s*CAPTCHA detected|CAPTCHA DETECTED|Sentinel.*(HALT|FROZEN|verification)/i.test(text)
+  ) {
+    st.captchaDetected = true;
+    stateChanged = true;
+    recordCaptchaStat(accountId, st.templateId);
+  }
+
+  if (stateChanged) {
+    broadcastEvent('state', { accountId, job: st, jobs: getAllJobsRecord() });
+  }
+
+  broadcastEvent('log', entry);
+}
+
+function probePortOpen(port: number, timeoutMs = 200): Promise<boolean> {
+  return new Promise(resolve => {
+    const socket = new net.Socket();
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      try {
+        socket.destroy();
+      } catch {}
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+    socket.connect(port, '127.0.0.1');
+  });
+}
+
+function readEnvFileValues(): Record<string, string> {
+  if (!fs.existsSync(ENV_PATH)) return {};
+  try {
+    const raw = fs.readFileSync(ENV_PATH, 'utf-8');
+    return dotenv.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
+function getCurrentSettings(): EditableSettings {
+  const env = readEnvFileValues();
+  const speedRaw = (env.SPEED_PROFILE || process.env.SPEED_PROFILE || 'fast').toLowerCase();
+  const speed: EditableSettings['SPEED_PROFILE'] =
+    speedRaw === 'stealth' || speedRaw === 'turbo' ? speedRaw : 'fast';
+
+  const modeRaw = (env.EXECUTION_MODE || process.env.EXECUTION_MODE || 'hybrid').toLowerCase();
+  const mode: EditableSettings['EXECUTION_MODE'] = modeRaw === 'dom' ? 'dom' : 'hybrid';
+
+  const animEnabledRaw = env.ANIMATION_SPEEDUP_ENABLED ?? process.env.ANIMATION_SPEEDUP_ENABLED;
+  const animEnabled = animEnabledRaw === 'true' || animEnabledRaw === '1';
+
+  const scaleRaw = Number(env.ANIMATION_SPEEDUP_SCALE ?? process.env.ANIMATION_SPEEDUP_SCALE ?? '1.0');
+  const scale = Number.isFinite(scaleRaw) ? Math.min(3.0, Math.max(0.1, scaleRaw)) : 1.0;
+
+  const fpsRaw = Number(env.TICKER_FPS ?? process.env.TICKER_FPS ?? '60');
+  const fps = Number.isFinite(fpsRaw) ? Math.min(120, Math.max(15, Math.round(fpsRaw))) : 60;
+
+  const unlockRaw = env.ANIMATION_UNLOCK_LOCKS ?? process.env.ANIMATION_UNLOCK_LOCKS;
+  const unlock = unlockRaw === 'true' || unlockRaw === '1';
+
+  const muteDietRaw = env.AUTO_MUTE_GAME ?? process.env.AUTO_MUTE_GAME;
+  const muteDiet = muteDietRaw === 'true' || muteDietRaw === '1';
+
+  return {
+    SPEED_PROFILE: speed,
+    EXECUTION_MODE: mode,
+    ANIMATION_SPEEDUP_ENABLED: animEnabled,
+    ANIMATION_SPEEDUP_SCALE: Number(scale.toFixed(2)),
+    TICKER_FPS: fps,
+    ANIMATION_UNLOCK_LOCKS: unlock,
+    AUTO_MUTE_GAME: muteDiet,
+  };
+}
+
+function saveSettingsToEnv(next: EditableSettings): void {
+  const updates: Record<string, string> = {
+    SPEED_PROFILE: next.SPEED_PROFILE,
+    EXECUTION_MODE: next.EXECUTION_MODE,
+    ANIMATION_SPEEDUP_ENABLED: String(next.ANIMATION_SPEEDUP_ENABLED),
+    ANIMATION_SPEEDUP_SCALE: String(next.ANIMATION_SPEEDUP_SCALE),
+    TICKER_FPS: String(next.TICKER_FPS),
+    ANIMATION_UNLOCK_LOCKS: String(next.ANIMATION_UNLOCK_LOCKS),
+    AUTO_MUTE_GAME: String(next.AUTO_MUTE_GAME),
+  };
+
+  let content = fs.existsSync(ENV_PATH) ? fs.readFileSync(ENV_PATH, 'utf-8') : '';
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
+
+  for (const [key, value] of Object.entries(updates)) {
+    process.env[key] = value;
+    const regex = new RegExp(`^${key}=.*$`, 'm');
+    if (regex.test(content)) {
+      content = content.replace(regex, `${key}=${value}`);
+    } else {
+      if (content.length > 0 && !content.endsWith('\n')) {
+        content += eol;
+      }
+      content += `${key}=${value}${eol}`;
+    }
+  }
+
+  fs.writeFileSync(ENV_PATH, content, 'utf-8');
+}
+
+function normalizeEditableSettings(raw: Partial<EditableSettings> | null | undefined, base: EditableSettings): EditableSettings {
+  const speedRaw = String(raw?.SPEED_PROFILE ?? base.SPEED_PROFILE).toLowerCase();
+  const speed: EditableSettings['SPEED_PROFILE'] =
+    speedRaw === 'stealth' || speedRaw === 'turbo' ? speedRaw : 'fast';
+
+  const modeRaw = String(raw?.EXECUTION_MODE ?? base.EXECUTION_MODE).toLowerCase();
+  const mode: EditableSettings['EXECUTION_MODE'] = modeRaw === 'dom' ? 'dom' : 'hybrid';
+
+  const animEnabled =
+    typeof raw?.ANIMATION_SPEEDUP_ENABLED === 'boolean'
+      ? raw.ANIMATION_SPEEDUP_ENABLED
+      : base.ANIMATION_SPEEDUP_ENABLED;
+
+  const scaleNum = Number(raw?.ANIMATION_SPEEDUP_SCALE ?? base.ANIMATION_SPEEDUP_SCALE);
+  const scale = Number.isFinite(scaleNum) ? Math.min(3.0, Math.max(0.1, scaleNum)) : base.ANIMATION_SPEEDUP_SCALE;
+
+  const fpsNum = Number(raw?.TICKER_FPS ?? base.TICKER_FPS);
+  const fps = Number.isFinite(fpsNum) ? Math.min(120, Math.max(15, Math.round(fpsNum))) : base.TICKER_FPS;
+
+  const unlock =
+    typeof raw?.ANIMATION_UNLOCK_LOCKS === 'boolean'
+      ? raw.ANIMATION_UNLOCK_LOCKS
+      : base.ANIMATION_UNLOCK_LOCKS;
+
+  const muteDiet =
+    typeof raw?.AUTO_MUTE_GAME === 'boolean'
+      ? raw.AUTO_MUTE_GAME
+      : base.AUTO_MUTE_GAME;
+
+  return {
+    SPEED_PROFILE: speed,
+    EXECUTION_MODE: mode,
+    ANIMATION_SPEEDUP_ENABLED: animEnabled,
+    ANIMATION_SPEEDUP_SCALE: Number(scale.toFixed(2)),
+    TICKER_FPS: fps,
+    ANIMATION_UNLOCK_LOCKS: unlock,
+    AUTO_MUTE_GAME: muteDiet,
+    LAST_TEMPLATE_ID: typeof raw?.LAST_TEMPLATE_ID === 'string' && raw.LAST_TEMPLATE_ID.trim()
+      ? raw.LAST_TEMPLATE_ID.trim()
+      : base.LAST_TEMPLATE_ID,
+  };
+}
+
+function loadAllSavedAccountSettings(): Record<string, Partial<EditableSettings>> {
+  if (!fs.existsSync(ACCOUNT_SETTINGS_PATH)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(ACCOUNT_SETTINGS_PATH, 'utf-8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function getSettingsForAccount(accountId: string): EditableSettings {
+  const base = getCurrentSettings();
+  const saved = loadAllSavedAccountSettings();
+  return normalizeEditableSettings(saved[accountId], base);
+}
+
+function getAllSettingsByAccountRecord(): Record<string, EditableSettings> {
+  const base = getCurrentSettings();
+  const saved = loadAllSavedAccountSettings();
+  const accounts = AccountRegistry.loadAccounts();
+  const out: Record<string, EditableSettings> = {};
+  for (const acc of accounts) {
+    out[acc.id] = normalizeEditableSettings(saved[acc.id], base);
+  }
+  return out;
+}
+
+function saveSettingsForAccount(accountId: string, next: EditableSettings): void {
+  const dir = path.dirname(ACCOUNT_SETTINGS_PATH);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const all = loadAllSavedAccountSettings();
+  const prev = all[accountId] || {};
+  all[accountId] = {
+    ...prev,
+    ...next,
+    LAST_TEMPLATE_ID: next.LAST_TEMPLATE_ID ?? prev.LAST_TEMPLATE_ID,
+  };
+  fs.writeFileSync(ACCOUNT_SETTINGS_PATH, JSON.stringify(all, null, 2) + '\n', 'utf-8');
+}
+
+function rememberLastTemplateForAccount(accountId: string, templateId: string): void {
+  if (!accountId || !templateId) return;
+  const cur = getSettingsForAccount(accountId);
+  if (cur.LAST_TEMPLATE_ID === templateId) return;
+  saveSettingsForAccount(accountId, { ...cur, LAST_TEMPLATE_ID: templateId });
+}
+
+function listTemplateSummaries() {
+  if (!fs.existsSync(TEMPLATES_DIR)) return [];
+  const files = fs.readdirSync(TEMPLATES_DIR).filter(f => f.endsWith('.json')).sort();
+  const summaries: Array<{
+    id: string;
+    name: string;
+    description: string;
+    questUrl: string;
+    speedProfile: string;
+    defaultRuns: number;
+    stepsCount: number;
+    isSolo: boolean;
+    category: string;
+    accountId: string | null;
+  }> = [];
+
+  for (const file of files) {
+    const id = file.replace(/\.json$/i, '');
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(TEMPLATES_DIR, file), 'utf-8'));
+      let category = 'Lainnya';
+      if (id.startsWith('gw-')) category = 'Guild War';
+      else if (id.startsWith('gb-')) category = 'Gold Bar';
+      else if (id.startsWith('arcarum-')) category = 'Arcarum';
+      else if (id.startsWith('leech-') || id.startsWith('farm-')) category = 'Magna 3';
+      else if (id.startsWith('raid-')) category = 'Raid HL';
+      else if (id.startsWith('daily-')) category = 'Daily';
+      else if (id.startsWith('dread-barrage-') || id.startsWith('event-') || id.startsWith('exo-')) category = 'Event';
+
+      const ownerAccountId =
+        typeof parsed.accountId === 'string' && parsed.accountId.trim()
+          ? parsed.accountId.trim()
+          : null;
+
+      summaries.push({
+        id,
+        name: String(parsed.name || id),
+        description: String(parsed.description || ''),
+        questUrl: String(parsed.questUrl || ''),
+        speedProfile: String(parsed.speedProfile || 'fast'),
+        defaultRuns: Number(parsed.defaultRuns || 10),
+        stepsCount: Array.isArray(parsed.steps) ? parsed.steps.length : 0,
+        isSolo: Boolean(parsed.isSolo),
+        category,
+        accountId: ownerAccountId,
+      });
+    } catch {
+      summaries.push({
+        id,
+        name: id,
+        description: 'Gagal membaca metadata JSON',
+        questUrl: '',
+        speedProfile: 'fast',
+        defaultRuns: 1,
+        stepsCount: 0,
+        isSolo: false,
+        category: 'Lainnya',
+        accountId: null,
+      });
+    }
+  }
+
+  return summaries;
+}
+
+function sanitizeTemplateId(raw: string): string | null {
+  const cleaned = raw.trim().toLowerCase().replace(/\.json$/i, '');
+  if (!/^[a-z0-9][a-z0-9_-]{0,80}$/.test(cleaned)) return null;
+  return cleaned;
+}
+
+function killProcessTreeForAccount(accountId: string): boolean {
+  const proc = activeProcs.get(accountId);
+  if (!proc || !proc.pid) return false;
+  const pid = proc.pid;
+  try {
+    if (process.platform === 'win32') {
+      execSync(`taskkill /PID ${pid} /T /F`, { stdio: 'ignore' });
+    } else {
+      proc.kill('SIGTERM');
+    }
+    return true;
+  } catch {
+    try {
+      proc.kill('SIGKILL');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function killAllActiveProcesses(): void {
+  for (const accId of Array.from(activeProcs.keys())) {
+    killProcessTreeForAccount(accId);
+  }
+}
+
+interface CdpTargetInfo {
+  id: string;
+  type: string;
+  url: string;
+  title: string;
+  webSocketDebuggerUrl?: string;
+}
+
+interface CdpPreviewSession {
+  targetId: string;
+  wsUrl: string;
+  ws: WebSocket;
+  nextId: number;
+  pending: Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>;
+  eventListeners: Set<(method: string, params: any) => void>;
+}
+
+interface ScreencastHub {
+  port: number;
+  clients: Set<FastifyReply>;
+  everyNthFrame: number;
+  quality: number;
+  activeTargetId: string | null;
+  streaming: boolean;
+  lastFrameAt: number;
+  lastFrameBase64: string | null;
+  lastStatusKey: string;
+  lastStatus: {
+    online: boolean;
+    isStandby: boolean;
+    port: number;
+    url: string;
+    title: string;
+    mode: string;
+  };
+  monitorTimer: ReturnType<typeof setInterval> | null;
+  listenerRef: ((method: string, params: any) => void) | null;
+  listenerSession: CdpPreviewSession | null;
+  syncing: boolean;
+}
+
+const previewSessions = new Map<number, CdpPreviewSession>();
+const screencastHubs = new Map<number, ScreencastHub>();
+
+function closePreviewSession(port: number): void {
+  const existing = previewSessions.get(port);
+  if (!existing) return;
+  previewSessions.delete(port);
+  for (const [, p] of existing.pending) {
+    clearTimeout(p.timer);
+    p.reject(new Error('CDP preview session closed'));
+  }
+  existing.pending.clear();
+  existing.eventListeners.clear();
+  try {
+    existing.ws.close();
+  } catch {}
+}
+
+function sendCdpFireAndForget(session: CdpPreviewSession, method: string, params: Record<string, unknown> = {}): void {
+  if (session.ws.readyState !== WebSocket.OPEN) return;
+  try {
+    const id = session.nextId++;
+    session.ws.send(JSON.stringify({ id, method, params }));
+  } catch {}
+}
+
+function broadcastHubEvent(hub: ScreencastHub, event: string, dataStr: string): void {
+  const payload = `event: ${event}\ndata: ${dataStr}\n\n`;
+  for (const client of Array.from(hub.clients)) {
+    try {
+      // Backpressure guard: drop frame if client socket buffer is already backed up
+      if (event === 'frame' && (client.raw as any).writableLength > 512 * 1024) {
+        continue;
+      }
+      client.raw.write(payload);
+    } catch {
+      hub.clients.delete(client);
+    }
+  }
+}
+
+function detachHubListener(hub: ScreencastHub, sendStopCommand = true): void {
+  if (hub.listenerSession && hub.listenerRef) {
+    hub.listenerSession.eventListeners.delete(hub.listenerRef);
+    if (sendStopCommand && hub.streaming) {
+      sendCdpFireAndForget(hub.listenerSession, 'Page.stopScreencast');
+    }
+  }
+  hub.listenerRef = null;
+  hub.listenerSession = null;
+  hub.streaming = false;
+  hub.activeTargetId = null;
+}
+
+function stopScreencastHub(port: number): void {
+  const hub = screencastHubs.get(port);
+  if (!hub) return;
+  if (hub.monitorTimer) {
+    clearInterval(hub.monitorTimer);
+    hub.monitorTimer = null;
+  }
+  detachHubListener(hub, true);
+  screencastHubs.delete(port);
+}
+
+async function syncScreencastHub(hub: ScreencastHub, forceRestart = false): Promise<void> {
+  if (hub.syncing || hub.clients.size === 0) return;
+  hub.syncing = true;
+  try {
+    const target = await resolveCdpTarget(hub.port);
+    if (!target) {
+      detachHubListener(hub, false);
+      closePreviewSession(hub.port);
+      hub.lastFrameBase64 = null;
+      const nextStatus = {
+        online: false,
+        isStandby: false,
+        port: hub.port,
+        url: '',
+        title: '',
+        mode: 'screencast',
+      };
+      const key = JSON.stringify(nextStatus);
+      if (key !== hub.lastStatusKey) {
+        hub.lastStatus = nextStatus;
+        hub.lastStatusKey = key;
+        broadcastHubEvent(hub, 'status', key);
+      }
+      return;
+    }
+
+    const isStandby = target.url === 'about:blank' || target.url === '' || target.url === 'chrome://newtab/';
+    if (isStandby) {
+      detachHubListener(hub, true);
+      hub.lastFrameBase64 = null;
+      const nextStatus = {
+        online: true,
+        isStandby: true,
+        port: hub.port,
+        url: target.url || 'about:blank',
+        title: target.title || 'Standby',
+        mode: 'screencast',
+      };
+      const key = JSON.stringify(nextStatus);
+      if (key !== hub.lastStatusKey) {
+        hub.lastStatus = nextStatus;
+        hub.lastStatusKey = key;
+        broadcastHubEvent(hub, 'status', key);
+      }
+      return;
+    }
+
+    const nextStatus = {
+      online: true,
+      isStandby: false,
+      port: hub.port,
+      url: target.url,
+      title: target.title,
+      mode: 'screencast',
+    };
+    const key = JSON.stringify(nextStatus);
+    if (key !== hub.lastStatusKey) {
+      hub.lastStatus = nextStatus;
+      hub.lastStatusKey = key;
+      broadcastHubEvent(hub, 'status', key);
+    }
+
+    const needAttach =
+      forceRestart ||
+      !hub.streaming ||
+      hub.activeTargetId !== target.id ||
+      !hub.listenerSession ||
+      hub.listenerSession.ws.readyState !== WebSocket.OPEN;
+
+    if (!needAttach) return;
+
+    detachHubListener(hub, true);
+    const session = await getOrCreatePreviewSession(hub.port, target);
+    const startedAt = Date.now();
+    hub.activeTargetId = target.id;
+    hub.streaming = true;
+    hub.listenerSession = session;
+
+    const onEvent = (method: string, params: any) => {
+      if (method !== 'Page.screencastFrame' || !params) return;
+      if (typeof params.sessionId === 'number') {
+        sendCdpFireAndForget(session, 'Page.screencastFrameAck', { sessionId: params.sessionId });
+      }
+      if (typeof params.data === 'string' && params.data.length > 0) {
+        hub.lastFrameAt = Date.now();
+        hub.lastFrameBase64 = params.data;
+        broadcastHubEvent(hub, 'frame', params.data);
+      }
+    };
+
+    hub.listenerRef = onEvent;
+    session.eventListeners.add(onEvent);
+
+    await sendCdpPreviewCommand(
+      hub.port,
+      target,
+      'Page.startScreencast',
+      {
+        format: 'jpeg',
+        quality: hub.quality,
+        maxWidth: 600,
+        maxHeight: 960,
+        everyNthFrame: hub.everyNthFrame,
+      },
+      3000
+    );
+
+    // Fallback initial frame for completely static pages that haven't repainted yet
+    setTimeout(async () => {
+      if (hub.clients.size === 0 || !hub.streaming || hub.activeTargetId !== target.id) return;
+      if (hub.lastFrameAt >= startedAt) return;
+      try {
+        const shot = await sendCdpPreviewCommand(
+          hub.port,
+          target,
+          'Page.captureScreenshot',
+          { format: 'jpeg', quality: hub.quality },
+          2500
+        );
+        if (shot?.data && hub.clients.size > 0 && hub.lastFrameAt < startedAt) {
+          hub.lastFrameAt = Date.now();
+          hub.lastFrameBase64 = shot.data;
+          broadcastHubEvent(hub, 'frame', shot.data);
+        }
+      } catch {}
+    }, 280);
+  } catch {
+    detachHubListener(hub, false);
+  } finally {
+    hub.syncing = false;
+  }
+}
+
+async function resolveCdpTarget(port: number): Promise<CdpTargetInfo | null> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1500) });
+    if (!res.ok) return null;
+    const targets = (await res.json()) as CdpTargetInfo[];
+    if (!Array.isArray(targets)) return null;
+    const pages = targets.filter(t => t && t.type === 'page' && t.webSocketDebuggerUrl && !String(t.url || '').startsWith('devtools://'));
+    if (pages.length === 0) return null;
+
+    const gbfPage =
+      pages.find(t => t.url.includes('game.granbluefantasy.jp') && (t.url.includes('#raid') || t.url.includes('#battle') || t.url.includes('replicard'))) ||
+      pages.find(t => t.url.includes('game.granbluefantasy.jp') || t.url.includes('mbga.jp') || t.url.includes('mobage.jp'));
+    return gbfPage || pages[0];
+  } catch {
+    return null;
+  }
+}
+
+async function getOrCreatePreviewSession(port: number, target: CdpTargetInfo): Promise<CdpPreviewSession> {
+  const existing = previewSessions.get(port);
+  if (existing && existing.targetId === target.id && existing.ws.readyState === WebSocket.OPEN) {
+    return existing;
+  }
+  closePreviewSession(port);
+
+  const wsUrl = target.webSocketDebuggerUrl!;
+  return await new Promise<CdpPreviewSession>((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    const session: CdpPreviewSession = {
+      targetId: target.id,
+      wsUrl,
+      ws,
+      nextId: 1,
+      pending: new Map(),
+      eventListeners: new Set(),
+    };
+
+    const connectTimer = setTimeout(() => {
+      try {
+        ws.close();
+      } catch {}
+      reject(new Error('CDP preview WebSocket connect timeout'));
+    }, 3000);
+
+    ws.addEventListener('open', () => {
+      clearTimeout(connectTimer);
+      previewSessions.set(port, session);
+      resolve(session);
+    });
+
+    ws.addEventListener('message', ev => {
+      try {
+        const msg = JSON.parse(String(ev.data));
+        if (typeof msg.id === 'number' && session.pending.has(msg.id)) {
+          const waiter = session.pending.get(msg.id)!;
+          session.pending.delete(msg.id);
+          clearTimeout(waiter.timer);
+          if (msg.error) {
+            waiter.reject(new Error(msg.error.message || 'CDP error'));
+          } else {
+            waiter.resolve(msg.result);
+          }
+        } else if (typeof msg.method === 'string' && session.eventListeners.size > 0) {
+          for (const listener of Array.from(session.eventListeners)) {
+            try {
+              listener(msg.method, msg.params);
+            } catch {}
+          }
+        }
+      } catch {}
+    });
+
+    ws.addEventListener('close', () => {
+      clearTimeout(connectTimer);
+      if (previewSessions.get(port) === session) {
+        closePreviewSession(port);
+      }
+    });
+
+    ws.addEventListener('error', () => {
+      clearTimeout(connectTimer);
+      if (previewSessions.get(port) === session) {
+        closePreviewSession(port);
+      }
+      reject(new Error('CDP preview WebSocket error'));
+    });
+  });
+}
+
+async function sendCdpPreviewCommand(
+  port: number,
+  target: CdpTargetInfo,
+  method: string,
+  params: Record<string, unknown> = {},
+  timeoutMs = 3000
+): Promise<any> {
+  const session = await getOrCreatePreviewSession(port, target);
+  const id = session.nextId++;
+  return await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      session.pending.delete(id);
+      reject(new Error(`CDP ${method} timed out`));
+    }, timeoutMs);
+    session.pending.set(id, { resolve, reject, timer });
+    try {
+      session.ws.send(JSON.stringify({ id, method, params }));
+    } catch (err: any) {
+      clearTimeout(timer);
+      session.pending.delete(id);
+      reject(err);
+    }
+  });
+}
+
+function resolveBunExecutable(): string {
+  if (process.execPath && path.basename(process.execPath).toLowerCase().startsWith('bun')) {
+    return process.execPath;
+  }
+  const homeBun = path.join(process.env.USERPROFILE || process.env.HOME || '', '.bun', 'bin', process.platform === 'win32' ? 'bun.exe' : 'bun');
+  if (fs.existsSync(homeBun)) return homeBun;
+  return 'bun';
+}
+
+async function startDashboardServer(): Promise<void> {
+  const app = Fastify({ logger: false });
+  await app.register(fastifyCors, { origin: '*' });
+
+  app.get('/', async (_req: FastifyRequest, reply: FastifyReply) => {
+    if (!fs.existsSync(DASHBOARD_HTML_PATH)) {
+      reply.code(404);
+      return { error: 'Dashboard UI file not found.' };
+    }
+    reply.type('text/html; charset=utf-8');
+    return fs.readFileSync(DASHBOARD_HTML_PATH, 'utf-8');
+  });
+
+  app.get('/api/state', async (req: FastifyRequest) => {
+    const queryAccountId = String((req.query as any)?.accountId || '').trim();
+    const accountsRaw = AccountRegistry.loadAccounts();
+    const accounts = await Promise.all(
+      accountsRaw.map(async acc => {
+        const cookieFile = path.join(ROOT_DIR, 'data', `${acc.id}-cookies.json`);
+        let cookieCount = 0;
+        if (fs.existsSync(cookieFile)) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(cookieFile, 'utf-8'));
+            cookieCount = Array.isArray(parsed) ? parsed.length : 0;
+          } catch {}
+        }
+        const cdpOnline = await probePortOpen(acc.cdpPort, 180);
+        const st = getOrCreateJobState(acc.id);
+        const sc = getOrCreateScheduleState(acc.id);
+        return {
+          id: acc.id,
+          name: acc.name,
+          enabled: acc.enabled,
+          service: acc.service,
+          cdpPort: acc.cdpPort,
+          cookieCount,
+          cdpOnline,
+          running: st.running,
+          templateId: st.templateId,
+          currentRun: st.currentRun,
+          completedRuns: st.completedRuns,
+          finishingAfterRun: st.finishingAfterRun,
+          captchaDetected: st.captchaDetected,
+          scheduled: sc.active,
+        };
+      })
+    );
+
+    const jobs = getAllJobsRecord();
+    const schedules = getAllSchedulesRecord();
+    const settingsByAccount = getAllSettingsByAccountRecord();
+    const statsByAccount = getAllStatsRecord();
+    const defaultId = queryAccountId || accounts.find(a => a.enabled)?.id || accounts[0]?.id || 'acc1';
+
+    return {
+      jobs,
+      schedules,
+      settingsByAccount,
+      statsByAccount,
+      job: jobs[defaultId] || getOrCreateJobState(defaultId),
+      schedule: schedules[defaultId] || getOrCreateScheduleState(defaultId),
+      accounts,
+      settings: settingsByAccount[defaultId] || getSettingsForAccount(defaultId),
+      stats: statsByAccount[defaultId] || getOrCreateAccountStats(defaultId),
+      logsCount: getOrCreateLogBuffer(defaultId).length,
+    };
+  });
+
+  app.get('/api/templates', async () => {
+    return { templates: listTemplateSummaries() };
+  });
+
+  app.get('/api/templates/:id', async (req: FastifyRequest, reply: FastifyReply) => {
+    const rawId = String((req.params as any)?.id || '');
+    const id = sanitizeTemplateId(rawId);
+    if (!id) {
+      reply.code(400);
+      return { error: 'Nama template tidak valid.' };
+    }
+    const filePath = path.join(TEMPLATES_DIR, `${id}.json`);
+    if (!fs.existsSync(filePath)) {
+      reply.code(404);
+      return { error: `Template "${id}" tidak ditemukan.` };
+    }
+    const raw = fs.readFileSync(filePath, 'utf-8');
+    return { id, raw };
+  });
+
+  app.put('/api/templates/:id', async (req: FastifyRequest, reply: FastifyReply) => {
+    const rawId = String((req.params as any)?.id || '');
+    const id = sanitizeTemplateId(rawId);
+    if (!id) {
+      reply.code(400);
+      return { error: 'Nama template hanya boleh berisi huruf kecil, angka, tanda hubung (-), atau garis bawah (_).' };
+    }
+
+    const body = (req.body as any) || {};
+    let parsed: unknown;
+    try {
+      parsed = typeof body.raw === 'string' ? JSON.parse(body.raw) : body.template;
+    } catch (err: any) {
+      reply.code(400);
+      return { error: `Format JSON tidak valid: ${err.message}` };
+    }
+
+    const validation = validateWorkflowTemplate(parsed);
+    if (!validation.valid) {
+      reply.code(400);
+      return {
+        error: 'Validasi skema template gagal.',
+        details: validation.errors,
+      };
+    }
+
+    const filePath = path.join(TEMPLATES_DIR, `${id}.json`);
+    fs.writeFileSync(filePath, JSON.stringify(parsed, null, 2) + '\n', 'utf-8');
+    appendLog('all', 'system', `[Dashboard] Template "${id}" divalidasi dan disimpan.`);
+
+    return {
+      success: true,
+      id,
+      warnings: validation.warnings,
+    };
+  });
+
+  app.post('/api/settings', async (req: FastifyRequest, reply: FastifyReply) => {
+    const body = (req.body as any) || {};
+    const accountId = String(body.accountId || 'acc1').trim();
+    const account = AccountRegistry.getAccountById(accountId);
+    if (!account) {
+      reply.code(400);
+      return { error: `Akun "${accountId}" tidak ditemukan di accounts.config.json.` };
+    }
+    const st = getOrCreateJobState(account.id);
+    if (st.running && activeProcs.has(account.id)) {
+      reply.code(409);
+      return { error: `Pengaturan akun ${account.name} (${account.id}) dikunci selama workflow sedang berjalan.` };
+    }
+
+    const current = getSettingsForAccount(account.id);
+
+    const speedProfile = body.SPEED_PROFILE ?? current.SPEED_PROFILE;
+    if (!['stealth', 'fast', 'turbo'].includes(speedProfile)) {
+      reply.code(400);
+      return { error: 'SPEED_PROFILE harus stealth, fast, atau turbo.' };
+    }
+
+    const executionMode = body.EXECUTION_MODE ?? current.EXECUTION_MODE;
+    if (!['hybrid', 'dom'].includes(executionMode)) {
+      reply.code(400);
+      return { error: 'EXECUTION_MODE harus hybrid atau dom.' };
+    }
+
+    const scale = Number(body.ANIMATION_SPEEDUP_SCALE ?? current.ANIMATION_SPEEDUP_SCALE);
+    if (!Number.isFinite(scale) || scale < 0.1 || scale > 3.0) {
+      reply.code(400);
+      return { error: 'ANIMATION_SPEEDUP_SCALE harus di antara 0.1 dan 3.0.' };
+    }
+
+    const fps = Math.round(Number(body.TICKER_FPS ?? current.TICKER_FPS));
+    if (!Number.isFinite(fps) || fps < 15 || fps > 120) {
+      reply.code(400);
+      return { error: 'TICKER_FPS harus di antara 15 dan 120.' };
+    }
+
+    const next: EditableSettings = {
+      SPEED_PROFILE: speedProfile,
+      EXECUTION_MODE: executionMode,
+      ANIMATION_SPEEDUP_ENABLED: Boolean(body.ANIMATION_SPEEDUP_ENABLED ?? current.ANIMATION_SPEEDUP_ENABLED),
+      ANIMATION_SPEEDUP_SCALE: Number(scale.toFixed(2)),
+      TICKER_FPS: fps,
+      ANIMATION_UNLOCK_LOCKS: Boolean(body.ANIMATION_UNLOCK_LOCKS ?? current.ANIMATION_UNLOCK_LOCKS),
+      AUTO_MUTE_GAME: Boolean(body.AUTO_MUTE_GAME ?? current.AUTO_MUTE_GAME),
+    };
+
+    saveSettingsForAccount(account.id, next);
+    appendLog(
+      account.id,
+      'system',
+      `[Dashboard] [${account.id}] Pengaturan disimpan: speed=${next.SPEED_PROFILE}, mode=${next.EXECUTION_MODE}, speedup=${next.ANIMATION_SPEEDUP_ENABLED ? `ON (${next.ANIMATION_SPEEDUP_SCALE}x, ${next.TICKER_FPS}fps)` : 'OFF (Normal)'}, hematCPU=${next.AUTO_MUTE_GAME ? 'ON' : 'OFF'}`
+    );
+
+    return {
+      success: true,
+      accountId: account.id,
+      settings: next,
+      settingsByAccount: getAllSettingsByAccountRecord(),
+    };
+  });
+
+  interface LaunchJobParams {
+    kind: 'workflow' | 'daily' | 'daily-host';
+    accountId: string;
+    templateId?: string | null;
+    runs?: number;
+    durationMinutes?: number;
+    windowed?: boolean;
+    cpuDiet?: boolean;
+  }
+
+  function validateLaunchParams(params: LaunchJobParams): {
+    ok: true;
+    kind: 'workflow' | 'daily' | 'daily-host';
+    account: NonNullable<ReturnType<typeof AccountRegistry.getAccountById>>;
+    templateId: string;
+    runs: number;
+    durationMinutes: number;
+    windowed: boolean;
+    cpuDiet: boolean;
+  } | { ok: false; status: number; error: string } {
+    const kind: 'workflow' | 'daily' | 'daily-host' =
+      params.kind === 'daily' || params.kind === 'daily-host' ? params.kind : 'workflow';
+    const accountId = String(params.accountId || 'acc1').trim();
+    const account = AccountRegistry.getAccountById(accountId);
+    if (!account) {
+      return { ok: false, status: 400, error: `Akun "${accountId}" tidak ditemukan di accounts.config.json.` };
+    }
+
+    const windowed = params.windowed !== false;
+    const accSettings = getSettingsForAccount(account.id);
+    const cpuDiet = typeof params.cpuDiet === 'boolean' ? params.cpuDiet : accSettings.AUTO_MUTE_GAME;
+    if (windowed && cpuDiet) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Mode Windowed tidak bisa digunakan saat Mode Hemat CPU/RAM aktif. Gunakan mode Headless atau matikan Mode Hemat CPU/RAM terlebih dahulu.',
+      };
+    }
+    const rawRuns = Number(params.runs ?? 1);
+    const runs = Number.isFinite(rawRuns) ? Math.max(0, Math.min(5000, Math.round(rawRuns))) : 1;
+
+    const rawDur = Number(params.durationMinutes ?? 0);
+    const durationMinutes = Number.isFinite(rawDur) ? Math.max(0, Math.min(1440, Math.round(rawDur))) : 0;
+
+    let templateId = kind === 'daily' ? 'daily' : 'daily-host';
+    if (kind === 'workflow') {
+      const cleanedId = sanitizeTemplateId(String(params.templateId || ''));
+      const tmplPath = cleanedId ? path.join(TEMPLATES_DIR, `${cleanedId}.json`) : '';
+      if (!cleanedId || !fs.existsSync(tmplPath)) {
+        return { ok: false, status: 400, error: 'Pilih template workflow yang valid terlebih dahulu.' };
+      }
+      try {
+        const parsedTmpl = JSON.parse(fs.readFileSync(tmplPath, 'utf-8'));
+        const ownerId = typeof parsedTmpl?.accountId === 'string' ? parsedTmpl.accountId.trim() : '';
+        if (ownerId && ownerId !== account.id) {
+          const ownerAcc = AccountRegistry.getAccountById(ownerId);
+          const ownerLabel = ownerAcc ? `${ownerAcc.name} (${ownerAcc.id})` : ownerId;
+          return {
+            ok: false,
+            status: 400,
+            error: `Preset "${cleanedId}" khusus milik akun ${ownerLabel}, tidak bisa dijalankan di akun ${account.name} (${account.id}).`,
+          };
+        }
+      } catch {}
+      templateId = cleanedId;
+    }
+
+    return { ok: true, kind, account, templateId, runs, durationMinutes, windowed, cpuDiet };
+  }
+
+  function launchJobNow(params: LaunchJobParams): { ok: true; job: ActiveJobState } | { ok: false; status: number; error: string } {
+    const validated = validateLaunchParams(params);
+    if (!validated.ok) return validated;
+
+    const { kind, account, templateId, runs, durationMinutes, windowed, cpuDiet } = validated;
+    const st = getOrCreateJobState(account.id);
+    if (st.running && activeProcs.has(account.id)) {
+      return {
+        ok: false,
+        status: 409,
+        error: `Akun ${account.name} (${account.id}) masih menjalankan pekerjaan bot. Hentikan dulu akun tersebut sebelum memulai yang baru.`,
+      };
+    }
+
+    const bunBin = resolveBunExecutable();
+    let args: string[] = [];
+
+    if (kind === 'workflow') {
+      rememberLastTemplateForAccount(account.id, templateId);
+      args = ['src/cli/run-workflow.ts', account.id, templateId, String(runs)];
+      if (windowed) args.push('--windowed');
+    } else if (kind === 'daily') {
+      args = ['src/cli/run-daily.ts', account.id];
+      if (windowed) args.push('--windowed');
+    } else {
+      args = ['src/cli/run-daily-host.ts', account.id];
+      if (windowed) args.push('--windowed');
+    }
+
+    const now = Date.now();
+    const stopAt = durationMinutes > 0 ? now + durationMinutes * 60_000 : null;
+
+    const stopSignalPath = getStopSignalPath(account.id);
+    clearStopSignalFile(account.id);
+
+    const currentSettings = getSettingsForAccount(account.id);
+    const childEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      SPEED_PROFILE: currentSettings.SPEED_PROFILE,
+      EXECUTION_MODE: currentSettings.EXECUTION_MODE,
+      ANIMATION_SPEEDUP_ENABLED: String(currentSettings.ANIMATION_SPEEDUP_ENABLED),
+      ANIMATION_SPEEDUP_SCALE: String(currentSettings.ANIMATION_SPEEDUP_SCALE),
+      TICKER_FPS: String(currentSettings.TICKER_FPS),
+      ANIMATION_UNLOCK_LOCKS: String(currentSettings.ANIMATION_UNLOCK_LOCKS),
+      AUTO_MUTE_GAME: String(cpuDiet),
+      HEADLESS: windowed ? 'false' : 'true',
+      GBF_STOP_AT_MS: stopAt ? String(stopAt) : '',
+      GBF_STOP_SIGNAL_FILE: stopSignalPath,
+      GBF_CLICK_TELEMETRY: '1',
+    };
+
+    const proc = spawn(bunBin, args, {
+      cwd: ROOT_DIR,
+      env: childEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    clearDurationTimer(account.id);
+
+    activeProcs.set(account.id, proc);
+    st.running = true;
+    st.kind = kind;
+    st.accountId = account.id;
+    st.templateId = templateId;
+    st.runs = kind === 'workflow' ? runs : null;
+    st.durationMinutes = durationMinutes > 0 ? durationMinutes : null;
+    st.stopAt = stopAt;
+    st.finishingAfterRun = false;
+    st.windowed = windowed;
+    st.pid = proc.pid || null;
+    st.startedAt = now;
+    st.finishedAt = null;
+    st.exitCode = null;
+    st.currentRun = 0;
+    st.completedRuns = 0;
+    st.lastEnemyLine = null;
+    st.lastHonors = null;
+    st.captchaDetected = false;
+    recordSessionStartStat(account.id);
+
+    if (durationMinutes > 0 && stopAt) {
+      const t1 = setTimeout(() => {
+        if (!st.running || !activeProcs.has(account.id)) return;
+        st.finishingAfterRun = true;
+        broadcastEvent('state', { accountId: account.id, job: st, jobs: getAllJobsRecord() });
+        appendLog(
+          account.id,
+          'system',
+          `[Dashboard] [${account.id}] Batas durasi ${durationMinutes} menit tercapai. Menunggu run/battle saat ini selesai sebelum berhenti otomatis...`
+        );
+        // Safety failsafe only if the current run hangs for > 10 minutes past deadline
+        const t2 = setTimeout(() => {
+          if (!st.running || !activeProcs.has(account.id)) return;
+          appendLog(
+            account.id,
+            'system',
+            `[Dashboard] [${account.id}] Failsafe: run melebihi batas tunggu 10 menit setelah durasi habis. Menghentikan paksa...`
+          );
+          killProcessTreeForAccount(account.id);
+          CdpConnectionManager.putPortOnStandby(account.cdpPort, true).catch(() => null);
+        }, 10 * 60_000);
+        durationTimers.set(account.id, t2);
+      }, durationMinutes * 60_000);
+      durationTimers.set(account.id, t1);
+    }
+
+    broadcastEvent('state', { accountId: account.id, job: st, jobs: getAllJobsRecord() });
+    const runDesc = kind === 'workflow' ? (runs === 0 ? 'tanpa batas' : `${runs} run`) : 'rutin';
+    const durDesc = durationMinutes > 0 ? `, batas ${durationMinutes} menit` : '';
+    appendLog(
+      account.id,
+      'system',
+      `[Dashboard] Memulai ${templateId} (${runDesc}${durDesc}) pada akun ${account.name} (${account.id}) [${windowed ? 'Windowed' : 'Headless'}]`
+    );
+
+    const wireStream = (stream: NodeJS.ReadableStream | null, label: 'stdout' | 'stderr') => {
+      if (!stream) return;
+      let pending = '';
+      const handleLine = (rawLine: string) => {
+        const cleaned = rawLine.replace(/\r$/, '');
+        if (label === 'stdout' && cleaned.startsWith(CLICK_TELEMETRY_PREFIX)) {
+          recordClickTelemetry(account.id, cleaned);
+          return;
+        }
+        appendLog(account.id, label, cleaned);
+      };
+      stream.on('data', chunk => {
+        pending += chunk.toString('utf-8');
+        const parts = pending.split('\n');
+        pending = parts.pop() || '';
+        for (const line of parts) {
+          handleLine(line);
+        }
+      });
+      stream.on('end', () => {
+        if (pending.trim()) {
+          handleLine(pending);
+        }
+      });
+    };
+
+    wireStream(proc.stdout, 'stdout');
+    wireStream(proc.stderr, 'stderr');
+
+    proc.on('close', code => {
+      clearDurationTimer(account.id);
+      clearStopSignalFile(account.id);
+      if (clickFlushTimers.has(account.id) || clickBroadcastTimers.has(account.id)) {
+        flushClickStats(account.id);
+      }
+      if (activeProcs.get(account.id) === proc) {
+        activeProcs.delete(account.id);
+      }
+      st.running = false;
+      st.pid = null;
+      st.stopAt = null;
+      st.finishingAfterRun = false;
+      st.finishedAt = Date.now();
+      st.exitCode = code;
+      appendLog(account.id, 'system', `[Dashboard] [${account.id}] Proses selesai (exit code: ${code ?? 'terminated'}).`);
+      broadcastEvent('state', { accountId: account.id, job: st, jobs: getAllJobsRecord() });
+    });
+
+    proc.on('error', err => {
+      clearDurationTimer(account.id);
+      clearStopSignalFile(account.id);
+      if (activeProcs.get(account.id) === proc) {
+        activeProcs.delete(account.id);
+      }
+      st.running = false;
+      st.pid = null;
+      st.stopAt = null;
+      st.finishingAfterRun = false;
+      st.finishedAt = Date.now();
+      st.exitCode = -1;
+      appendLog(account.id, 'stderr', `[Dashboard] [${account.id}] Gagal menjalankan proses: ${err.message}`);
+      broadcastEvent('state', { accountId: account.id, job: st, jobs: getAllJobsRecord() });
+    });
+
+    return { ok: true, job: st };
+  }
+
+  app.post('/api/run', async (req: FastifyRequest, reply: FastifyReply) => {
+    const body = (req.body as any) || {};
+    const res = launchJobNow({
+      kind: body.kind,
+      accountId: body.accountId,
+      templateId: body.templateId,
+      runs: body.runs,
+      durationMinutes: body.durationMinutes,
+      windowed: body.windowed,
+      cpuDiet: typeof body.cpuDiet === 'boolean' ? body.cpuDiet : undefined,
+    });
+    if (!res.ok) {
+      reply.code(res.status);
+      return { error: res.error };
+    }
+    return { success: true, job: res.job, jobs: getAllJobsRecord() };
+  });
+
+  app.post('/api/schedule', async (req: FastifyRequest, reply: FastifyReply) => {
+    const body = (req.body as any) || {};
+    const validated = validateLaunchParams({
+      kind: body.kind,
+      accountId: body.accountId,
+      templateId: body.templateId,
+      runs: body.runs,
+      durationMinutes: body.durationMinutes,
+      windowed: body.windowed,
+    });
+    if (!validated.ok) {
+      reply.code(validated.status);
+      return { error: validated.error };
+    }
+
+    const rawStartAt = String(body.startAt || '').trim();
+    if (!rawStartAt) {
+      reply.code(400);
+      return { error: 'Tentukan waktu mulai jadwal terlebih dahulu.' };
+    }
+
+    let scheduledMs: number;
+    if (/^\d{2}:\d{2}$/.test(rawStartAt)) {
+      const [hh, mm] = rawStartAt.split(':').map(Number);
+      const target = new Date();
+      target.setHours(hh, mm, 0, 0);
+      if (target.getTime() <= Date.now()) {
+        target.setDate(target.getDate() + 1);
+      }
+      scheduledMs = target.getTime();
+    } else {
+      const parsedDate = new Date(rawStartAt);
+      scheduledMs = parsedDate.getTime();
+    }
+
+    if (!Number.isFinite(scheduledMs) || scheduledMs <= Date.now() + 5000) {
+      reply.code(400);
+      return { error: 'Waktu mulai jadwal harus berada di masa depan (minimal beberapa detik dari sekarang).' };
+    }
+
+    const accId = validated.account.id;
+    clearSchedule(accId);
+    const sc = getOrCreateScheduleState(accId);
+    sc.active = true;
+    sc.scheduledAt = scheduledMs;
+    sc.kind = validated.kind;
+    sc.accountId = accId;
+    sc.templateId = validated.templateId;
+    sc.runs = validated.runs;
+    sc.durationMinutes = validated.durationMinutes;
+    sc.windowed = validated.windowed;
+
+    const ticker = setInterval(() => {
+      if (!sc.active || !sc.scheduledAt) {
+        clearSchedule(accId);
+        return;
+      }
+      if (Date.now() >= sc.scheduledAt) {
+        const snap = { ...sc };
+        clearSchedule(accId);
+        appendLog(accId, 'system', `[Dashboard] [${accId}] Jadwal tiba! Memulai ${snap.templateId} secara otomatis...`);
+        const launched = launchJobNow({
+          kind: snap.kind || 'workflow',
+          accountId: accId,
+          templateId: snap.templateId,
+          runs: snap.runs,
+          durationMinutes: snap.durationMinutes,
+          windowed: snap.windowed,
+        });
+        if (!launched.ok) {
+          appendLog(accId, 'stderr', `[Dashboard] [${accId}] Jadwal gagal dijalankan: ${launched.error}`);
+        }
+      }
+    }, 1000);
+    scheduleTickers.set(accId, ticker);
+
+    broadcastEvent('schedule', { accountId: accId, schedule: sc, schedules: getAllSchedulesRecord() });
+    const localTimeStr = new Date(scheduledMs).toLocaleString('id-ID', { hour12: false });
+    appendLog(
+      accId,
+      'system',
+      `[Dashboard] [${accId}] Jadwal disimpan: ${validated.templateId} (${validated.runs === 0 ? 'tanpa batas' : `${validated.runs} run`}${validated.durationMinutes > 0 ? `, durasi ${validated.durationMinutes} menit` : ''}) akan mulai pada ${localTimeStr}.`
+    );
+
+    return { success: true, schedule: sc, schedules: getAllSchedulesRecord() };
+  });
+
+  app.post('/api/schedule/cancel', async (req: FastifyRequest) => {
+    const body = (req.body as any) || {};
+    const accountId = String(body.accountId || 'acc1').trim();
+    const sc = getOrCreateScheduleState(accountId);
+    if (!sc.active) {
+      return { success: true, cancelled: false, message: `Tidak ada jadwal aktif pada akun ${accountId}.` };
+    }
+    clearSchedule(accountId);
+    appendLog(accountId, 'system', `[Dashboard] [${accountId}] Jadwal yang tertunda dibatalkan oleh pengguna.`);
+    return { success: true, cancelled: true, schedule: sc, schedules: getAllSchedulesRecord() };
+  });
+
+  app.post('/api/stop', async (req: FastifyRequest) => {
+    const body = (req.body as any) || {};
+    const accountId = String(body.accountId || 'acc1').trim();
+    const force = Boolean(body.force);
+    const st = getOrCreateJobState(accountId);
+    if (!st.running || !activeProcs.has(accountId)) {
+      clearDurationTimer(accountId);
+      clearStopSignalFile(accountId);
+      return { success: true, stopped: false, graceful: false, message: `Tidak ada pekerjaan aktif pada akun ${accountId}.` };
+    }
+
+    if (!force && st.kind === 'workflow' && !st.finishingAfterRun) {
+      const signalPath = getStopSignalPath(accountId);
+      try {
+        const dir = path.dirname(signalPath);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(signalPath, String(Date.now()), 'utf-8');
+      } catch (err: any) {
+        appendLog(accountId, 'stderr', `[Dashboard] [${accountId}] Gagal menulis sinyal stop halus: ${err.message}. Menghentikan langsung...`);
+        clearDurationTimer(accountId);
+        const ok = killProcessTreeForAccount(accountId);
+        return { success: ok, stopped: ok, graceful: false, accountId };
+      }
+
+      st.finishingAfterRun = true;
+      clearDurationTimer(accountId);
+      const account = AccountRegistry.getAccountById(accountId);
+      const failsafe = setTimeout(() => {
+        if (!st.running || !activeProcs.has(accountId)) return;
+        appendLog(
+          accountId,
+          'system',
+          `[Dashboard] [${accountId}] Failsafe: run melebihi batas tunggu 10 menit setelah permintaan stop. Menghentikan paksa...`
+        );
+        clearStopSignalFile(accountId);
+        killProcessTreeForAccount(accountId);
+        if (account) {
+          CdpConnectionManager.putPortOnStandby(account.cdpPort, true).catch(() => null);
+        }
+      }, 10 * 60_000);
+      durationTimers.set(accountId, failsafe);
+
+      broadcastEvent('state', { accountId, job: st, jobs: getAllJobsRecord() });
+      appendLog(
+        accountId,
+        'system',
+        `[Dashboard] [${accountId}] Permintaan STOP diterima. Bot akan menyelesaikan battle hingga result screen lalu berhenti otomatis.`
+      );
+      return {
+        success: true,
+        stopped: false,
+        graceful: true,
+        finishingAfterRun: true,
+        accountId,
+        job: st,
+        jobs: getAllJobsRecord(),
+      };
+    }
+
+    clearDurationTimer(accountId);
+    clearStopSignalFile(accountId);
+    const ok = killProcessTreeForAccount(accountId);
+    appendLog(
+      accountId,
+      'system',
+      `[Dashboard] [${accountId}] Perintah STOP ${force || st.finishingAfterRun ? 'paksa ' : ''}dikirim oleh pengguna.`
+    );
+    return { success: ok, stopped: ok, graceful: false, accountId };
+  });
+
+  app.get('/api/preview/stream', async (req: FastifyRequest, reply: FastifyReply) => {
+    const query = (req.query as any) || {};
+    const accountId = String(query.accountId || 'acc1');
+    const account = AccountRegistry.getAccountById(accountId);
+    if (!account) {
+      reply.code(400);
+      return { error: `Akun "${accountId}" tidak ditemukan.` };
+    }
+
+    const mode = String(query.mode || 'realtime').toLowerCase();
+    let everyNthFrame = 1;
+    let quality = 55;
+    if (mode === 'smooth') {
+      everyNthFrame = 2;
+      quality = 60;
+    } else if (mode === 'balanced') {
+      everyNthFrame = 4;
+      quality = 60;
+    } else if (mode === 'light') {
+      everyNthFrame = 10;
+      quality = 50;
+    }
+
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'Access-Control-Allow-Origin': '*',
+      'X-Accel-Buffering': 'no',
+    });
+
+    const port = account.cdpPort;
+    let hub = screencastHubs.get(port);
+    let configChanged = false;
+    if (!hub) {
+      hub = {
+        port,
+        clients: new Set(),
+        everyNthFrame,
+        quality,
+        activeTargetId: null,
+        streaming: false,
+        lastFrameAt: 0,
+        lastFrameBase64: null,
+        lastStatusKey: '',
+        lastStatus: {
+          online: false,
+          isStandby: false,
+          port,
+          url: '',
+          title: '',
+          mode: 'screencast',
+        },
+        monitorTimer: null,
+        listenerRef: null,
+        listenerSession: null,
+        syncing: false,
+      };
+      screencastHubs.set(port, hub);
+      hub.monitorTimer = setInterval(() => {
+        if (hub) syncScreencastHub(hub, false).catch(() => {});
+      }, 1500);
+    } else if (hub.everyNthFrame !== everyNthFrame || hub.quality !== quality) {
+      hub.everyNthFrame = everyNthFrame;
+      hub.quality = quality;
+      configChanged = true;
+    }
+
+    hub.clients.add(reply);
+
+    if (hub.lastStatusKey) {
+      try {
+        reply.raw.write(`event: status\ndata: ${hub.lastStatusKey}\n\n`);
+      } catch {}
+    }
+    if (hub.lastFrameBase64 && hub.streaming && !hub.lastStatus.isStandby) {
+      try {
+        reply.raw.write(`event: frame\ndata: ${hub.lastFrameBase64}\n\n`);
+      } catch {}
+    }
+
+    syncScreencastHub(hub, configChanged).catch(() => {});
+
+    const heartbeat = setInterval(() => {
+      try {
+        reply.raw.write(': ping\n\n');
+      } catch {
+        clearInterval(heartbeat);
+        hub?.clients.delete(reply);
+      }
+    }, 15000);
+
+    req.raw.on('close', () => {
+      clearInterval(heartbeat);
+      if (hub) {
+        hub.clients.delete(reply);
+        if (hub.clients.size === 0) {
+          stopScreencastHub(port);
+        }
+      }
+    });
+
+    return reply;
+  });
+
+  app.get('/api/preview/frame', async (req: FastifyRequest, reply: FastifyReply) => {
+    const accountId = String((req.query as any)?.accountId || 'acc1');
+    const account = AccountRegistry.getAccountById(accountId);
+    if (!account) {
+      reply.code(400);
+      return { error: `Akun "${accountId}" tidak ditemukan.` };
+    }
+
+    const target = await resolveCdpTarget(account.cdpPort);
+    if (!target) {
+      closePreviewSession(account.cdpPort);
+      return {
+        online: false,
+        isStandby: false,
+        port: account.cdpPort,
+        url: '',
+        title: '',
+        image: null,
+      };
+    }
+
+    const isStandby = target.url === 'about:blank' || target.url === '' || target.url === 'chrome://newtab/';
+    if (isStandby) {
+      return {
+        online: true,
+        isStandby: true,
+        port: account.cdpPort,
+        url: target.url || 'about:blank',
+        title: target.title || 'Standby',
+        image: null,
+      };
+    }
+
+    try {
+      const quality = Math.max(25, Math.min(85, Number((req.query as any)?.quality || 60)));
+      const shot = await sendCdpPreviewCommand(
+        account.cdpPort,
+        target,
+        'Page.captureScreenshot',
+        { format: 'jpeg', quality },
+        3500
+      );
+      return {
+        online: true,
+        isStandby: false,
+        port: account.cdpPort,
+        url: target.url,
+        title: target.title,
+        image: shot?.data ? `data:image/jpeg;base64,${shot.data}` : null,
+      };
+    } catch (err: any) {
+      closePreviewSession(account.cdpPort);
+      return {
+        online: true,
+        isStandby: false,
+        port: account.cdpPort,
+        url: target.url,
+        title: target.title,
+        image: null,
+        warning: err.message,
+      };
+    }
+  });
+
+  app.post('/api/preview/click', async (req: FastifyRequest, reply: FastifyReply) => {
+    const body = (req.body as any) || {};
+    const accountId = String(body.accountId || 'acc1');
+    const account = AccountRegistry.getAccountById(accountId);
+    if (!account) {
+      reply.code(400);
+      return { error: `Akun "${accountId}" tidak ditemukan.` };
+    }
+
+    const xRatio = Number(body.xRatio);
+    const yRatio = Number(body.yRatio);
+    if (!Number.isFinite(xRatio) || !Number.isFinite(yRatio) || xRatio < 0 || xRatio > 1 || yRatio < 0 || yRatio > 1) {
+      reply.code(400);
+      return { error: 'Koordinat klik tidak valid.' };
+    }
+
+    const target = await resolveCdpTarget(account.cdpPort);
+    if (!target) {
+      reply.code(404);
+      return { error: `Chrome port ${account.cdpPort} tidak aktif.` };
+    }
+
+    try {
+      const layout = await sendCdpPreviewCommand(
+        account.cdpPort,
+        target,
+        'Runtime.evaluate',
+        { expression: '({ w: window.innerWidth || 600, h: window.innerHeight || 960 })', returnByValue: true },
+        2000
+      );
+      const dims = layout?.result?.value || { w: 600, h: 960 };
+      const x = Math.round(xRatio * Number(dims.w || 600));
+      const y = Math.round(yRatio * Number(dims.h || 960));
+
+      await sendCdpPreviewCommand(account.cdpPort, target, 'Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x,
+        y,
+      });
+      await sendCdpPreviewCommand(account.cdpPort, target, 'Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x,
+        y,
+        button: 'left',
+        clickCount: 1,
+      });
+      await sendCdpPreviewCommand(account.cdpPort, target, 'Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x,
+        y,
+        button: 'left',
+        clickCount: 1,
+      });
+
+      return { success: true, x, y };
+    } catch (err: any) {
+      reply.code(500);
+      return { error: `Gagal meneruskan klik: ${err.message}` };
+    }
+  });
+
+  app.post('/api/preview/type', async (req: FastifyRequest, reply: FastifyReply) => {
+    const body = (req.body as any) || {};
+    const accountId = String(body.accountId || 'acc1');
+    const account = AccountRegistry.getAccountById(accountId);
+    if (!account) {
+      reply.code(400);
+      return { error: `Akun "${accountId}" tidak ditemukan.` };
+    }
+
+    const target = await resolveCdpTarget(account.cdpPort);
+    if (!target) {
+      reply.code(404);
+      return { error: `Chrome port ${account.cdpPort} tidak aktif.` };
+    }
+
+    const text = typeof body.text === 'string' ? body.text : '';
+    const pressEnter = Boolean(body.pressEnter);
+
+    try {
+      if (text.length > 0) {
+        await sendCdpPreviewCommand(account.cdpPort, target, 'Input.insertText', { text });
+      }
+      if (pressEnter) {
+        await sendCdpPreviewCommand(account.cdpPort, target, 'Input.dispatchKeyEvent', {
+          type: 'keyDown',
+          key: 'Enter',
+          code: 'Enter',
+          windowsVirtualKeyCode: 13,
+          nativeVirtualKeyCode: 13,
+        });
+        await sendCdpPreviewCommand(account.cdpPort, target, 'Input.dispatchKeyEvent', {
+          type: 'keyUp',
+          key: 'Enter',
+          code: 'Enter',
+          windowsVirtualKeyCode: 13,
+          nativeVirtualKeyCode: 13,
+        });
+      }
+      return { success: true };
+    } catch (err: any) {
+      reply.code(500);
+      return { error: `Gagal mengirim teks: ${err.message}` };
+    }
+  });
+
+  app.post('/api/preview/open', async (req: FastifyRequest, reply: FastifyReply) => {
+    const body = (req.body as any) || {};
+    const accountId = String(body.accountId || 'acc1');
+    const account = AccountRegistry.getAccountById(accountId);
+    if (!account) {
+      reply.code(400);
+      return { error: `Akun "${accountId}" tidak ditemukan.` };
+    }
+    const headless = body.windowed === true ? false : true;
+    try {
+      const cdp = new CdpConnectionManager();
+      await cdp.connectWithRetry(3, 1200, headless, {
+        cdpPort: account.cdpPort,
+        profileDir: account.profileDir,
+        proxy: account.proxy,
+      });
+      const page = cdp.getPage();
+      await page.goto('https://game.granbluefantasy.jp/#mypage', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => null);
+      await cdp.disconnect();
+      appendLog(account.id, 'system', `[Dashboard] Membuka GBF (#mypage) untuk ${account.name} di port ${account.cdpPort} [${headless ? 'Headless' : 'Windowed'}].`);
+      return { success: true, port: account.cdpPort };
+    } catch (err: any) {
+      reply.code(500);
+      return { error: `Gagal membuka tab GBF: ${err.message}` };
+    }
+  });
+
+  app.post('/api/standby', async (req: FastifyRequest, reply: FastifyReply) => {
+    const body = (req.body as any) || {};
+    const accountId = String(body.accountId || 'acc1');
+    const account = AccountRegistry.getAccountById(accountId);
+    if (!account) {
+      reply.code(400);
+      return { error: `Akun "${accountId}" tidak ditemukan.` };
+    }
+    const ok = await CdpConnectionManager.putPortOnStandby(account.cdpPort, true);
+    appendLog(
+      account.id,
+      'system',
+      ok
+        ? `[Dashboard] Browser akun ${account.name} (port ${account.cdpPort}) masuk mode Standby 0% CPU.`
+        : `[Dashboard] Port ${account.cdpPort} sedang tidak aktif atau sedang menahan layar verifikasi.`
+    );
+    return { success: ok, port: account.cdpPort };
+  });
+
+  app.post('/api/chrome/close', async (req: FastifyRequest, reply: FastifyReply) => {
+    const body = (req.body as any) || {};
+    const accountId = String(body.accountId || 'acc1');
+    const account = AccountRegistry.getAccountById(accountId);
+    if (!account) {
+      reply.code(400);
+      return { error: `Akun "${accountId}" tidak ditemukan.` };
+    }
+    const st = getOrCreateJobState(account.id);
+    if (st.running && activeProcs.has(account.id)) {
+      reply.code(409);
+      return { error: `Hentikan bot akun ${account.name} terlebih dahulu sebelum menutup Chrome bot.` };
+    }
+
+    stopScreencastHub(account.cdpPort);
+    closePreviewSession(account.cdpPort);
+
+    let closedCount = 0;
+    try {
+      if (process.platform === 'win32') {
+        const portNum = Number(account.cdpPort);
+        const safeAccountTag = String(account.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+        const psCmd =
+          `$procs = Get-CimInstance Win32_Process -Filter "name = 'chrome.exe'" -ErrorAction SilentlyContinue | ` +
+          `Where-Object { $_.CommandLine -like "*remote-debugging-port=${portNum}*"` +
+          (safeAccountTag ? ` -or $_.CommandLine -like "*gbf-profiles*${safeAccountTag}*"` : '') +
+          ` }; ` +
+          `$c = ($procs | Measure-Object).Count; ` +
+          `foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }; ` +
+          `Write-Output $c`;
+        const out = execSync(`powershell -NoProfile -Command "${psCmd.replace(/"/g, '\\"')}"`, {
+          encoding: 'utf-8',
+          timeout: 8000,
+        }).trim();
+        closedCount = Math.max(0, Number(out.split(/\r?\n/).pop() || 0) || 0);
+      } else {
+        execSync(`pkill -f "remote-debugging-port=${Number(account.cdpPort)}" || true`, { stdio: 'ignore' });
+        closedCount = 1;
+      }
+    } catch (err: any) {
+      reply.code(500);
+      return { error: `Gagal menutup Chrome port ${account.cdpPort}: ${err.message}` };
+    }
+
+    appendLog(
+      account.id,
+      'system',
+      closedCount > 0
+        ? `[Dashboard] Menutup ${closedCount} proses Chrome bot akun ${account.name} (port ${account.cdpPort}) untuk membebaskan RAM.`
+        : `[Dashboard] Tidak ada proses Chrome bot aktif pada port ${account.cdpPort}.`
+    );
+    return { success: true, closedCount, port: account.cdpPort };
+  });
+
+  app.post('/api/stats/reset', async (req: FastifyRequest, reply: FastifyReply) => {
+    const body = (req.body as any) || {};
+    const accountId = String(body.accountId || 'acc1').trim();
+    const scope = String(body.scope || 'all').trim().toLowerCase();
+    const account = AccountRegistry.getAccountById(accountId);
+    if (!account) {
+      reply.code(400);
+      return { error: `Akun "${accountId}" tidak ditemukan.` };
+    }
+    const pendingBroadcast = clickBroadcastTimers.get(account.id);
+    if (pendingBroadcast) {
+      clearTimeout(pendingBroadcast);
+      clickBroadcastTimers.delete(account.id);
+    }
+    const pendingTimer = clickFlushTimers.get(account.id);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      clickFlushTimers.delete(account.id);
+    }
+    let updated: AccountLifetimeStats;
+    if (scope === 'clicks') {
+      const existing = getOrCreateAccountStats(account.id);
+      existing.clickStats = createEmptyClickStats();
+      updated = existing;
+      appendLog(account.id, 'system', `[Dashboard] [${account.id}] Peta persebaran klik mouse direset oleh pengguna.`);
+    } else {
+      updated = createEmptyAccountStats();
+      statsCache.set(account.id, updated);
+      appendLog(account.id, 'system', `[Dashboard] [${account.id}] Statistik akun direset ke 0 oleh pengguna.`);
+    }
+    persistAllAccountStats();
+    const statsByAccount = getAllStatsRecord();
+    broadcastEvent('stats', { accountId: account.id, stats: updated, statsByAccount });
+    return { success: true, accountId: account.id, scope, stats: updated, statsByAccount };
+  });
+
+  app.get('/api/logs', async (req: FastifyRequest) => {
+    const accountId = String((req.query as any)?.accountId || 'acc1');
+    return { accountId, logs: getOrCreateLogBuffer(accountId), logsByAccount: getAllLogsRecord(150) };
+  });
+
+  app.post('/api/logs/clear', async (req: FastifyRequest) => {
+    const body = (req.body as any) || {};
+    const accountId = String(body.accountId || 'acc1');
+    logBuffers.set(accountId, []);
+    broadcastEvent('logs_cleared', { accountId, ts: Date.now() });
+    return { success: true, accountId };
+  });
+
+  app.get('/api/logs/stream', async (req: FastifyRequest, reply: FastifyReply) => {
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'Access-Control-Allow-Origin': '*',
+    });
+
+    sseClients.add(reply);
+    reply.raw.write(
+      `event: init\ndata: ${JSON.stringify({
+        jobs: getAllJobsRecord(),
+        schedules: getAllSchedulesRecord(),
+        statsByAccount: getAllStatsRecord(),
+        logsByAccount: getAllLogsRecord(150),
+      })}\n\n`
+    );
+
+    const heartbeat = setInterval(() => {
+      try {
+        reply.raw.write(': ping\n\n');
+      } catch {
+        clearInterval(heartbeat);
+        sseClients.delete(reply);
+      }
+    }, 15000);
+
+    req.raw.on('close', () => {
+      clearInterval(heartbeat);
+      sseClients.delete(reply);
+    });
+
+    return reply;
+  });
+
+  const port = Number(process.env.DASHBOARD_PORT || 3030);
+  const host = process.env.DASHBOARD_HOST || '0.0.0.0';
+
+  await app.listen({ port, host });
+  console.log('========================================================================');
+  console.log('       Granblue Fantasy Local Control Dashboard (Web UI)                ');
+  console.log('========================================================================');
+  console.log(`  URL Lokal : http://localhost:${port}`);
+  console.log(`  Templates : ${listTemplateSummaries().length} file JSON terdeteksi`);
+  console.log('  Tekan Ctrl+C untuk menutup server dashboard.');
+  console.log('========================================================================');
+
+  const shutdown = async () => {
+    for (const accId of Array.from(new Set([...clickFlushTimers.keys(), ...clickBroadcastTimers.keys()]))) {
+      flushClickStats(accId);
+    }
+    for (const accId of Array.from(durationTimers.keys())) {
+      clearDurationTimer(accId);
+    }
+    for (const accId of Array.from(scheduleTickers.keys())) {
+      clearSchedule(accId);
+    }
+    for (const p of Array.from(screencastHubs.keys())) {
+      stopScreencastHub(p);
+    }
+    for (const p of Array.from(previewSessions.keys())) {
+      closePreviewSession(p);
+    }
+    for (const accId of Array.from(jobStates.keys())) {
+      clearStopSignalFile(accId);
+    }
+    killAllActiveProcesses();
+    await app.close().catch(() => {});
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
+startDashboardServer().catch(err => {
+  console.error('[Dashboard] Fatal startup error:', err);
+  process.exit(1);
+});

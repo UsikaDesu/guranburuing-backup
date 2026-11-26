@@ -408,8 +408,20 @@ export class UniversalWorkflowEngine {
 
     let consecutiveStartFailures = 0;
     const MAX_START_FAILURES = 5;
+    const rawStopAtMs = Number(process.env.GBF_STOP_AT_MS || 0);
+    const stopAtMs = Number.isFinite(rawStopAtMs) && rawStopAtMs > 0 ? rawStopAtMs : 0;
+    const stopSignalFile = String(process.env.GBF_STOP_SIGNAL_FILE || '').trim();
+    const isGracefulStopSignaled = (): boolean => Boolean(stopSignalFile && fs.existsSync(stopSignalFile));
 
     while (totalCompleted < runs && !this.ctx.state.stopRequested) {
+      if (isGracefulStopSignaled()) {
+        console.log(`[Workflow] 🛑 Graceful stop requested before starting Run ${totalCompleted + 1}. Stopping cleanly.`);
+        break;
+      }
+      if (stopAtMs > 0 && Date.now() >= stopAtMs) {
+        console.log(`[Workflow] ⏱️ Duration limit reached before starting Run ${totalCompleted + 1}. Stopping gracefully.`);
+        break;
+      }
       const runNumber = totalCompleted + 1;
       const runStart = Date.now();
       if (shouldCheckPendingBattles && this.ctx.state.joinedInCurrentBatch >= this.ctx.state.currentBatchThreshold) {
@@ -620,7 +632,17 @@ export class UniversalWorkflowEngine {
         }, true);
       }
 
-      console.log(`[Run ${runNumber}] Completed in ${(runDuration / 1000).toFixed(1)}s | Honors: ${this.ctx.state.currentScore.toLocaleString()} pt | Overall: ${totalCompleted}/${runs} runs`);
+      console.log(`[Run ${runNumber}] Completed in ${(runDuration / 1000).toFixed(1)}s | Honors: ${this.ctx.state.currentScore.toLocaleString()} pt | Overall: ${totalCompleted}/${runs === Infinity ? '∞' : runs} runs`);
+
+      if (isGracefulStopSignaled()) {
+        console.log(`[Workflow] 🛑 Graceful stop requested: Run ${runNumber} and result screen completed. Stopping cleanly without starting a new loop.`);
+        break;
+      }
+
+      if (stopAtMs > 0 && Date.now() >= stopAtMs) {
+        console.log(`[Workflow] ⏱️ Duration limit reached after completing Run ${runNumber}. Stopping gracefully without starting a new battle.`);
+        break;
+      }
 
       // Proactive Renderer Memory Hygiene: Recycle tab every 50 runs to flush V8 heap & SwiftShader WebGL buffers
       if (

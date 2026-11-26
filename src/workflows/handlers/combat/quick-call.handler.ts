@@ -6,6 +6,7 @@ import {
   WorkflowExecutionContext
 } from '../../context/workflow-context.types.js';
 import { humanizedClick } from '../../../human-motor.js';
+import { getAnimationSpeedupSettings } from '../../../config.js';
 
 export class QuickCallStepHandler implements IStepHandler {
   public readonly supportedActions: WorkflowActionType[] = ['quick_call'];
@@ -55,17 +56,22 @@ export class QuickCallStepHandler implements IStepHandler {
       }).catch(() => null);
       await netPromise;
 
-      // Fast-forward animation and clear locks
-      await page.evaluate(() => {
-        const cjs = (window as any).createjs;
-        if (cjs?.Tween?.tick) cjs.Tween.tick(3000, false);
-        const stage = (window as any).stage;
-        if (stage?.gGameStatus) {
-          stage.gGameStatus.lock = false;
-          stage.gGameStatus.btn_lock = false;
-          stage.gGameStatus.animation = false;
-        }
-      }).catch(() => null);
+      // Fast-forward animation and clear locks only when animation speedup is enabled
+      const animCfg = getAnimationSpeedupSettings();
+      if (animCfg.enabled) {
+        await page.evaluate((tickMs: number, unlockLocks: boolean) => {
+          const cjs = (window as any).createjs;
+          if (cjs?.Tween?.tick) cjs.Tween.tick(tickMs, false);
+          if (unlockLocks) {
+            const stage = (window as any).stage;
+            if (stage?.gGameStatus) {
+              stage.gGameStatus.lock = false;
+              stage.gGameStatus.btn_lock = false;
+              stage.gGameStatus.animation = false;
+            }
+          }
+        }, Math.round(3000 * animCfg.tickScale), animCfg.unlockLocks).catch(() => null);
+      }
 
       await context.services.combat.waitForCombatInputReady(isTurbo ? 400 : 3000);
       return { success: true, actionCode: 'quick_call', durationMs: 0 };

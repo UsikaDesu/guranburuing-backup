@@ -166,14 +166,21 @@ async function main() {
   if (tmplIndex !== -1 && args[tmplIndex + 1]) targetTemplateName = args[tmplIndex + 1];
 
   const runsIndex = args.indexOf('--runs') !== -1 ? args.indexOf('--runs') : args.indexOf('-n');
-  if (runsIndex !== -1 && args[runsIndex + 1]) targetRuns = parseInt(args[runsIndex + 1], 10);
+  if (runsIndex !== -1 && args[runsIndex + 1]) {
+    const rawRuns = args[runsIndex + 1].toLowerCase();
+    targetRuns = (rawRuns === '0' || rawRuns === 'infinite' || rawRuns === 'inf') ? Infinity : parseInt(rawRuns, 10);
+  }
 
   // Parse positional arguments: [account] [template] [runs]
   for (const pos of positionalArgs) {
-    if (accounts.some(a => a.id.toLowerCase() === pos.toLowerCase())) {
-      targetAccountId = pos.toLowerCase();
+    const lowerPos = pos.toLowerCase();
+    if (accounts.some(a => a.id.toLowerCase() === lowerPos)) {
+      targetAccountId = lowerPos;
+    } else if (lowerPos === 'infinite' || lowerPos === 'inf') {
+      targetRuns = Infinity;
     } else if (!isNaN(Number(pos))) {
-      targetRuns = parseInt(pos, 10);
+      const parsedNum = parseInt(pos, 10);
+      targetRuns = parsedNum <= 0 ? Infinity : parsedNum;
     } else if (!targetTemplateName) {
       targetTemplateName = pos;
     }
@@ -234,8 +241,8 @@ async function main() {
     return;
   }
 
-  // Runs prompt if not passed - enforce at least 500 for farming/raid workflows
-  if (!targetRuns) {
+  // Runs default if not passed - enforce at least 500 for farming/raid workflows (preserve Infinity when 0/infinite passed)
+  if (targetRuns === undefined || Number.isNaN(targetRuns)) {
     const isSpecialShort = template.name.toLowerCase().includes('daily') ||
                            template.name.toLowerCase().includes('fate') ||
                            template.name.toLowerCase().includes('story');
@@ -253,7 +260,7 @@ async function main() {
   console.log(`CDP Port:            ${account.cdpPort}`);
   console.log(`Profile Directory:   ${account.profileDir}`);
   console.log(`Workflow Template:   ${template.name}`);
-  console.log(`Target Runs:         ${targetRuns}`);
+  console.log(`Target Runs:         ${targetRuns === Infinity ? 'Infinite (stop manually)' : targetRuns}`);
   console.log(`Browser Mode:        ${isHeadless ? 'HEADLESS (--headless=new)' : 'WINDOWED (Visible GUI)'}`);
   console.log(`========================================================================\n`);
 

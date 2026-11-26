@@ -78,6 +78,7 @@ export interface WorkflowStep {
   targetCharacter?: number; // Target character slot for targeted skills
   slot?: number;            // Summon slot (1 to 6)
   mode?: 'full' | 'semi';   // Auto battle mode
+  reloadAfterAttack?: boolean; // For auto/full_auto: refresh (F5) after each normal_attack_result.json and re-enable Full Auto
   enemyIndex?: number;      // 1-indexed enemy index (1 to 3)
   potionType?: 'green' | 'blue' | 'elixir'; // Healing potion type
   targetScore?: number;     // Target score threshold for early exit
@@ -116,6 +117,7 @@ export interface WorkflowStep {
 export interface WorkflowTemplate {
   name: string;
   description?: string;
+  accountId?: string;       // Optional owner accountId (e.g. 'acc1' or 'acc2') to restrict preset to a specific account
   questUrl: string;
   stageUrl?: string;        // Optional Replicard stage map URL (e.g. 'https://game.granbluefantasy.jp/#replicard/stage/7')
   mode?: 'combat' | 'routine' | 'assist'; // Execution mode: 'combat' (default quest run), 'routine' (page/dialog/loop automation), 'assist' (raid finder)

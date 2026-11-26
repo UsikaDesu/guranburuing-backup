@@ -302,7 +302,7 @@ export class CdpConnectionManager {
             if (targetPage) {
               console.log('[CDP] Waking from standby blank tab. Arming Session Immunity & navigating to https://game.granbluefantasy.jp/...');
               await installMobageSessionImmunity(targetPage);
-              if (config.isProduction || config.AUTO_MUTE_GAME || isHeadless) {
+              if (config.isProduction || config.AUTO_MUTE_GAME) {
                 await this.optimizePageEnvironment(targetPage);
               }
               await targetPage.goto('https://game.granbluefantasy.jp/', { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => null);
@@ -316,7 +316,7 @@ export class CdpConnectionManager {
           targetPage = await this.withTimeoutFallback(this.browser.newPage(), 5000, null);
           if (targetPage) {
             await installMobageSessionImmunity(targetPage);
-            if (config.isProduction || config.AUTO_MUTE_GAME || isHeadless) {
+            if (config.isProduction || config.AUTO_MUTE_GAME) {
               await this.optimizePageEnvironment(targetPage);
             }
             await targetPage.goto('https://game.granbluefantasy.jp/', { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => null);
@@ -572,10 +572,11 @@ export class CdpConnectionManager {
           } catch (e) {}
         }
 
-        // 3. Decouple requestAnimationFrame from Chromium's 60Hz Viz DisplayScheduler (--type=gpu-process):
-        // Replacing native window.requestAnimationFrame with a 15 FPS (66ms) setTimeout timer prevents Blink
-        // from setting NeedsBeginFrame=true at 60Hz in --type=gpu-process, cutting SwiftShader/Viz compositor CPU by ~85%
-        // while passing performance.now() so CreateJS TweenJS/MovieClip animations advance at 100% real-time speed.
+        // 3. requestAnimationFrame Policy:
+        // On low-CPU VPS production servers (no GPU), cap rAF to 15 FPS to save SwiftShader CPU.
+        // On local PCs, preserve native 60Hz rAF so CreateJS skill/Full Auto/summon transitions run at full speed (~60s)
+        // while 1x1 battle sprites + 1-FPS Canvas/WebGL paint gating below keep GPU/VRAM load minimal.
+        ${config.isProduction ? `
         if (!window.__gbf_raf_throttler_installed__ && !window.__gbfRafThrottled15Fps) {
           window.__gbf_raf_throttler_installed__ = true;
           window.__gbfRafThrottled15Fps = true;
@@ -593,7 +594,7 @@ export class CdpConnectionManager {
               window.clearTimeout(id);
             };
           } catch (e) {}
-        }
+        }` : `window.__gbfRafTargetFps = 60;`}
 
         // 3. Canvas 2D & WebGL (SwiftShader) Software Rasterizer Diet:
         // Only rasterize pixels onto <canvas> (2D or WebGL) during a 35ms window once per 1000ms (~1 FPS paint).

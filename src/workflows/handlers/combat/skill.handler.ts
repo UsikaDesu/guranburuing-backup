@@ -6,6 +6,7 @@ import {
   WorkflowExecutionContext
 } from '../../context/workflow-context.types.js';
 import { humanizedClick, logNormalDelay } from '../../../human-motor.js';
+import { getAnimationSpeedupSettings } from '../../../config.js';
 
 export class SkillStepHandler implements IStepHandler {
   public readonly supportedActions: WorkflowActionType[] = ['skill'];
@@ -138,17 +139,22 @@ export class SkillStepHandler implements IStepHandler {
     // 9. Await server response
     await netPromise;
 
-    // Fast-bypass tween animation and unlock
-    await page.evaluate(() => {
-      const cjs = (window as any).createjs;
-      if (cjs?.Tween?.tick) cjs.Tween.tick(3000, false);
-      const stage = (window as any).stage;
-      if (stage?.gGameStatus) {
-        stage.gGameStatus.lock = false;
-        stage.gGameStatus.btn_lock = false;
-        stage.gGameStatus.animation = false;
-      }
-    }).catch(() => null);
+    // Fast-bypass tween animation and unlock only when animation speedup is enabled
+    const animCfg = getAnimationSpeedupSettings();
+    if (animCfg.enabled) {
+      await page.evaluate((tickMs: number, unlockLocks: boolean) => {
+        const cjs = (window as any).createjs;
+        if (cjs?.Tween?.tick) cjs.Tween.tick(tickMs, false);
+        if (unlockLocks) {
+          const stage = (window as any).stage;
+          if (stage?.gGameStatus) {
+            stage.gGameStatus.lock = false;
+            stage.gGameStatus.btn_lock = false;
+            stage.gGameStatus.animation = false;
+          }
+        }
+      }, Math.round(3000 * animCfg.tickScale), animCfg.unlockLocks).catch(() => null);
+    }
 
     await context.services.combat.dismissCombatDrawersAndPopups();
     return { success: true, actionCode: 'skill', durationMs: 0 };

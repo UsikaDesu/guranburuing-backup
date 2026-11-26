@@ -1,0 +1,43 @@
+{
+  "name": "GW NM150 - C4S1 + Death + FA Refresh",
+  "description": "Guild War NM150 (Lvl 150): C4S1 -> Summon Slot 2 (Death) -> Full Auto Refresh (otomatis F5 setiap selesai Attack lalu lanjut Full Auto sampai boss kalah), lalu confirm_result.",
+  "accountId": "acc2",
+  "mode": "combat",
+  "questUrl": "https://game.granbluefantasy.jp/#quest/supporter/980701/1/0/10116",
+  "questId": "980701",
+  "isSolo": true,
+  "supporterPriority": [],
+  "humanMotor": true,
+  "stopOnCaptcha": true,
+  "autoElixir": true,
+  "defaultRuns": 50,
+  "speedProfile": "fast",
+  "steps": [
+    {
+      "code": "skill",
+      "name": "Cast C4S1",
+      "character": 4,
+      "skill": 1,
+      "ensureCast": true,
+      "waitForNetwork": "ability_result.json"
+    },
+    {
+      "code": "summon",
+      "name": "Call Summon Slot 2 (Death)",
+      "slot": 2,
+      "ensureCast": true,
+      "waitForNetwork": "summon_result.json"
+    },
+    {
+      "code": "full_auto",
+      "name": "Native Full Auto + Refresh After Each Attack",
+      "reloadAfterAttack": true,
+      "delayAfterMs": 400,
+      "timeoutMs": 600000
+    },
+    {
+      "code": "confirm_result",
+      "name": "Confirm Battle Result & Rerun"
+    }
+  ]
+}

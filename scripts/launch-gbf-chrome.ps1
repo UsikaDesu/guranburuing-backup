@@ -261,7 +261,7 @@ $browserArgs = @(
     "--mute-audio",
     "--test-third-party-cookie-phaseout=disabled",
     "--disable-features=Translate,OptimizationHints,MediaRouter,ForceThirdPartyCookieBlockingEnabled,ThirdPartyCookieDeprecationTrial,BlockThirdPartyCookies,ThirdPartyStoragePartitioning,TrackingProtection3pcd,PartitionedCookies",
-    "--window-size=480,960",
+    "--window-size=600,960",
     "--disk-cache-size=104857600"
 )
 

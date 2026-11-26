@@ -605,6 +605,25 @@ export function sampleTargetCoordinate(box: BoundingBox): Point {
   return { x: clampedX, y: clampedY };
 }
 
+export interface ClickTelemetryPayload {
+  m: 'hybrid' | 'dom';
+  x?: number;
+  y?: number;
+  ox?: number;
+  oy?: number;
+  vw?: number;
+  vh?: number;
+  dx?: number;
+  dy?: number;
+}
+
+export function emitClickTelemetry(payload: ClickTelemetryPayload): void {
+  if (process.env.GBF_CLICK_TELEMETRY !== '1') return;
+  try {
+    process.stdout.write(`__GBF_CLICK__${JSON.stringify(payload)}\n`);
+  } catch {}
+}
+
 /**
  * Dispatches an adaptive human-mimetic click with profile-tuned latency.
  * Guarantees element is scrolled into view before bounding box calculation.
@@ -624,30 +643,79 @@ export async function humanizedClick(
   }
 
   // Production VPS / DOM Mode Fast-Path:
-  // Single atomic CDP round-trip for scrollIntoView + Zepto tap/DOM click without layout rect round-trips
+  // Single atomic CDP round-trip for vertical-only scrollIntoView + Zepto tap/DOM click without layout rect round-trips
   if (config.isProduction || config.EXECUTION_MODE === 'dom') {
-    await el.evaluate((node: any) => {
+    const domRect = await el.evaluate((node: any) => {
+      let info: { x: number; y: number; ox: number; oy: number; vw: number; vh: number } | null = null;
       if (node) {
-        if (typeof node.scrollIntoView === 'function') {
-          node.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
+        if (typeof node.getBoundingClientRect === 'function' && typeof node.scrollIntoView === 'function') {
+          const r = node.getBoundingClientRect();
+          if (r.top < 0 || r.bottom > window.innerHeight) {
+            node.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'nearest' });
+          }
+          const r2 = node.getBoundingClientRect();
+          if (r2 && r2.width > 0 && r2.height > 0) {
+            const cx = r2.left + r2.width / 2;
+            const cy = r2.top + r2.height / 2;
+            const root = document.querySelector('#wrapper, .contents, .cnt-raid') as HTMLElement | null;
+            const gr = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
+            const useRoot = Boolean(gr && gr.width >= 240 && cx >= gr.left - 8 && cx <= gr.right + 8);
+            info = {
+              x: cx,
+              y: cy,
+              ox: useRoot ? Math.max(0, gr!.left) : 0,
+              oy: 0,
+              vw: useRoot ? Math.min(gr!.width, window.innerWidth || gr!.width) : (window.innerWidth || 600),
+              vh: window.innerHeight || 960,
+            };
+          }
         }
         const $ = (window as any).$ || (window as any).Zepto;
         if ($) $(node).trigger('tap');
         if (typeof node.click === 'function') node.click();
       }
+      return info;
     }).catch(() => null);
 
+    if (domRect) {
+      emitClickTelemetry({
+        m: 'dom',
+        x: Number(domRect.x.toFixed(1)),
+        y: Number(domRect.y.toFixed(1)),
+        ox: Number(domRect.ox.toFixed(1)),
+        oy: 0,
+        vw: Math.round(domRect.vw),
+        vh: Math.round(domRect.vh),
+      });
+    } else {
+      emitClickTelemetry({ m: 'dom' });
+    }
     const microJitter = 10 + Math.random() * 15;
     await new Promise(r => setTimeout(r, microJitter));
     return;
   }
 
-  // 1. Scroll into view if offscreen
-  await el.evaluate((node: any) => {
-    if (typeof node?.scrollIntoView === 'function') {
-      node.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
+  // 1. Scroll vertically ONLY if offscreen (never scroll horizontally with inline:'center', which shifts GBF's zoomed canvas)
+  const frameMetrics = await el.evaluate((node: any) => {
+    if (typeof node?.getBoundingClientRect === 'function' && typeof node?.scrollIntoView === 'function') {
+      const r = node.getBoundingClientRect();
+      if (r.top < 0 || r.bottom > window.innerHeight) {
+        node.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'nearest' });
+      }
     }
-  }).catch(() => null);
+    if (window.scrollX !== 0) {
+      window.scrollTo(0, window.scrollY);
+    }
+    const root = document.querySelector('#wrapper, .contents, .cnt-raid') as HTMLElement | null;
+    const gr = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
+    return {
+      rootLeft: gr ? gr.left : 0,
+      rootRight: gr ? gr.right : 0,
+      rootWidth: gr ? gr.width : 0,
+      winW: window.innerWidth || 600,
+      winH: window.innerHeight || 960,
+    };
+  }).catch(() => ({ rootLeft: 0, rootRight: 0, rootWidth: 0, winW: 600, winH: 960 }));
 
   if (currentSpeedProfile === 'stealth') {
     await logNormalDelay(60, 0.15);
@@ -657,13 +725,45 @@ export async function humanizedClick(
   const box = await el.boundingBox();
   if (!box) {
     // Fallback trigger for dynamic Zepto/Backbone modal overlays without layout rects
-    await el.evaluate((node: any) => {
+    const fallbackRect = await el.evaluate((node: any) => {
+      let info: { x: number; y: number; ox: number; vw: number; vh: number } | null = null;
       if (node) {
+        if (typeof node.getBoundingClientRect === 'function') {
+          const r = node.getBoundingClientRect();
+          if (r && r.width > 0 && r.height > 0) {
+            const cx = r.left + r.width / 2;
+            const cy = r.top + r.height / 2;
+            const root = document.querySelector('#wrapper, .contents, .cnt-raid') as HTMLElement | null;
+            const gr = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
+            const useRoot = Boolean(gr && gr.width >= 240 && cx >= gr.left - 8 && cx <= gr.right + 8);
+            info = {
+              x: cx,
+              y: cy,
+              ox: useRoot ? Math.max(0, gr!.left) : 0,
+              vw: useRoot ? Math.min(gr!.width, window.innerWidth || gr!.width) : (window.innerWidth || 600),
+              vh: window.innerHeight || 960,
+            };
+          }
+        }
         const $ = (window as any).$ || (window as any).Zepto;
         if ($) $(node).trigger('tap');
         if (typeof node.click === 'function') node.click();
       }
+      return info;
     }).catch(() => null);
+    if (fallbackRect) {
+      emitClickTelemetry({
+        m: 'dom',
+        x: Number(fallbackRect.x.toFixed(1)),
+        y: Number(fallbackRect.y.toFixed(1)),
+        ox: Number(fallbackRect.ox.toFixed(1)),
+        oy: 0,
+        vw: Math.round(fallbackRect.vw),
+        vh: Math.round(fallbackRect.vh),
+      });
+    } else {
+      emitClickTelemetry({ m: 'dom' });
+    }
     await logNormalDelay(currentSpeedProfile === 'fast' ? 40 : 60, 0.15);
     return;
   }
@@ -682,8 +782,14 @@ export async function humanizedClick(
   const multiChance = options?.multiClickChance ?? 0.35;
   const maxClicks = options?.maxClicks ?? (Math.random() < 0.25 ? 3 : 2);
   const clickCount = (allowMulti && Math.random() < multiChance) ? maxClicks : 1;
+  const vp = typeof page.viewport === 'function' ? page.viewport() : null;
+  const winW = frameMetrics?.winW || vp?.width || 600;
+  const winH = frameMetrics?.winH || vp?.height || 960;
+  const boxCenterX = box.x + box.width / 2;
+  const boxCenterY = box.y + box.height / 2;
 
   for (let c = 0; c < clickCount; c++) {
+    let activePoint = targetPoint;
     if (c > 0) {
       // Rapid tap inter-click delay (65ms - 120ms)
       await logNormalDelay(65 + Math.random() * 55, 0.18);
@@ -692,6 +798,7 @@ export async function humanizedClick(
         x: Math.max(box.x + 3, Math.min(box.x + box.width - 3, targetPoint.x + (Math.random() * 6 - 3))),
         y: Math.max(box.y + 3, Math.min(box.y + box.height - 3, targetPoint.y + (Math.random() * 6 - 3)))
       };
+      activePoint = jitterPoint;
       if (typeof page.mouse?.move === 'function') {
         await page.mouse.move(jitterPoint.x, jitterPoint.y);
       }
@@ -703,6 +810,28 @@ export async function humanizedClick(
     const holdMs = currentSpeedProfile === 'turbo' ? 20 : (currentSpeedProfile === 'fast' ? 45 : 70);
     await logNormalDelay(holdMs, 0.18);
     if (typeof page.mouse?.up === 'function') await page.mouse.up();
+
+    const useRoot = Boolean(
+      frameMetrics &&
+      frameMetrics.rootWidth >= 240 &&
+      activePoint.x >= frameMetrics.rootLeft - 8 &&
+      activePoint.x <= frameMetrics.rootRight + 8
+    );
+    const ox = useRoot ? Math.max(0, frameMetrics.rootLeft) : 0;
+    const vw = useRoot ? Math.min(frameMetrics.rootWidth, winW) : winW;
+    const vh = winH;
+
+    emitClickTelemetry({
+      m: 'hybrid',
+      x: Number(activePoint.x.toFixed(1)),
+      y: Number(activePoint.y.toFixed(1)),
+      ox: Number(ox.toFixed(1)),
+      oy: 0,
+      vw: Math.round(vw),
+      vh: Math.round(vh),
+      dx: Number((activePoint.x - boxCenterX).toFixed(1)),
+      dy: Number((activePoint.y - boxCenterY).toFixed(1)),
+    });
 
     // Failsafe trigger for Zepto/Backbone mobile web controls
     await el.evaluate((node: any) => {

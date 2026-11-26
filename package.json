@@ -38,6 +38,7 @@
     "bench:vps": "bun scripts/bench-vps.ts",
     "start": "bun dist/index.js",
     "gateway": "bun src/index.ts",
+    "ui": "bun src/dashboard/server.ts",
     "test": "bun tests/run-all.ts",
     "verify": "bun scripts/verify-hygiene.ts && bun run workflow:validate && bun run build && bun tests/run-all.ts",
     "workflow:validate": "bun tests/test-template-schema.ts && bun tests/test-template-parser-advanced.ts",

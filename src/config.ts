@@ -113,6 +113,13 @@ const ConfigSchema = z.object({
   V8_MAX_OLD_SPACE: z.coerce.number().default(detectedHardware.v8MaxOldSpaceMb),
   DISK_CACHE_SIZE: z.coerce.number().default(detectedHardware.diskCacheBytes),
   USE_RUST_CDP_ENGINE: z.preprocess((val) => val === undefined ? true : (val === 'true' || val === true || val === '1'), z.boolean()).default(true),
+  DISABLE_ANIMATION_SPEEDUP: z.preprocess((val) => val === undefined ? false : (val === 'true' || val === true || val === '1'), z.boolean()).default(false),
+  ANIMATION_SPEEDUP_ENABLED: z.preprocess((val) => {
+    if (val === undefined || val === '') return undefined;
+    return val === 'true' || val === true || val === '1';
+  }, z.boolean().optional()),
+  ANIMATION_SPEEDUP_SCALE: z.coerce.number().min(0.1).max(3.0).default(1.0),
+  ANIMATION_UNLOCK_LOCKS: z.preprocess((val) => val === undefined ? false : (val === 'true' || val === true || val === '1'), z.boolean()).default(false),
 });
 
 export type BaseAppConfig = z.infer<typeof ConfigSchema>;
@@ -160,7 +167,31 @@ const rawParsed = ConfigSchema.parse({
   V8_MAX_OLD_SPACE: process.env.V8_MAX_OLD_SPACE,
   DISK_CACHE_SIZE: process.env.DISK_CACHE_SIZE,
   USE_RUST_CDP_ENGINE: process.env.USE_RUST_CDP_ENGINE,
+  DISABLE_ANIMATION_SPEEDUP: process.env.DISABLE_ANIMATION_SPEEDUP,
+  ANIMATION_SPEEDUP_ENABLED: process.env.ANIMATION_SPEEDUP_ENABLED,
+  ANIMATION_SPEEDUP_SCALE: process.env.ANIMATION_SPEEDUP_SCALE,
+  ANIMATION_UNLOCK_LOCKS: process.env.ANIMATION_UNLOCK_LOCKS,
 });
+
+export interface AnimationSpeedupSettings {
+  enabled: boolean;
+  tickScale: number;
+  tickerFps: number;
+  unlockLocks: boolean;
+}
+
+export function getAnimationSpeedupSettings(): AnimationSpeedupSettings {
+  const enabled =
+    config.ANIMATION_SPEEDUP_ENABLED !== undefined
+      ? config.ANIMATION_SPEEDUP_ENABLED
+      : !config.DISABLE_ANIMATION_SPEEDUP;
+  return {
+    enabled,
+    tickScale: config.ANIMATION_SPEEDUP_SCALE,
+    tickerFps: config.TICKER_FPS,
+    unlockLocks: enabled && config.ANIMATION_UNLOCK_LOCKS,
+  };
+}
 
 export const config: AppConfig = {
   ...rawParsed,

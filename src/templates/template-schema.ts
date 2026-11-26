@@ -212,6 +212,7 @@ export const WorkflowStepCoreSchema = z.object({
   minHealHpThreshold: z.number().min(0).max(1).optional(),
   characters: z.array(z.number().int().min(1).max(4)).optional(),
   quickSummon: z.boolean().optional(),
+  reloadAfterAttack: z.boolean().optional(),
   optional: z.boolean().optional(),
   ensureCast: z.boolean().optional(),
   waitForWave: z.number().int().min(1).max(10).optional(),
@@ -339,6 +340,7 @@ export const WorkflowStepSchema: z.ZodType<WorkflowStep, z.ZodTypeDef, any> = Wo
 export const WorkflowTemplateSchema = z.object({
   name: z.string({ required_error: 'Template "name" is required' }).min(1, 'Template name cannot be empty'),
   description: z.string().optional().default(''),
+  accountId: z.string().optional(),
   mode: z.enum(['combat', 'routine', 'assist']).optional().default('combat'),
   questUrl: z.string().optional().default('https://game.granbluefantasy.jp/#mypage').refine(
     url => url.startsWith('http://') || url.startsWith('https://') || url.startsWith('#'),

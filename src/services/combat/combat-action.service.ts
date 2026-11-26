@@ -14,6 +14,7 @@ import {
   logNormalDelay,
   randomDelay
 } from '../../human-motor.js';
+import { getAnimationSpeedupSettings } from '../../config.js';
 
 /**
  * Universal combat manipulation service for Granblue Fantasy.
@@ -31,19 +32,24 @@ export class CombatActionService implements ICombatActionService {
    */
   public async dismissCombatDrawersAndPopups(): Promise<boolean> {
     try {
-      return await this.page.evaluate(() => {
+      const animCfg = getAnimationSpeedupSettings();
+      return await this.page.evaluate((allowSpeedup: boolean, tickMs: number, unlockLocks: boolean) => {
         let acted = false;
 
-        // Fast-forward active tweens and release visual/button locks immediately
-        const cjs = (window as any).createjs;
-        if (cjs?.Tween?.tick) {
-          cjs.Tween.tick(2000, false);
-        }
-        const stage = (window as any).stage;
-        if (stage?.gGameStatus) {
-          stage.gGameStatus.lock = false;
-          stage.gGameStatus.btn_lock = false;
-          stage.gGameStatus.animation = false;
+        // Fast-forward active tweens and release visual/button locks only if animation speedup is enabled
+        if (allowSpeedup) {
+          const cjs = (window as any).createjs;
+          if (cjs?.Tween?.tick) {
+            cjs.Tween.tick(tickMs, false);
+          }
+          if (unlockLocks) {
+            const stage = (window as any).stage;
+            if (stage?.gGameStatus) {
+              stage.gGameStatus.lock = false;
+              stage.gGameStatus.btn_lock = false;
+              stage.gGameStatus.animation = false;
+            }
+          }
         }
 
         // 1. Dismiss any open modal / popup dialog
@@ -76,7 +82,7 @@ export class CombatActionService implements ICombatActionService {
         }
 
         return acted;
-      });
+      }, animCfg.enabled, Math.round(2000 * animCfg.tickScale), animCfg.unlockLocks);
     } catch {
       return false;
     }
