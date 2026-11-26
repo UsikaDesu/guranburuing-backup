@@ -437,6 +437,192 @@ export class CombatExecutionService {
   }
 
   /**
+   * Executes a temporary battle potion (Green targeting a specific frontline character, Blue All-Party, or Elixir).
+   * Returns 'USED', 'OUT_OF_STOCK', or 'FAILED'.
+   */
+  private async useBattlePotion(
+    pType: 'green' | 'blue' | 'elixir',
+    targetCharPos?: number
+  ): Promise<'USED' | 'OUT_OF_STOCK' | 'FAILED'> {
+    await this.deps.combatResolution.dismissCombatDrawersAndPopups();
+
+    const closePotionPopup = async () => {
+      await this.page.evaluate(() => {
+        const isVis = (el: HTMLElement | null) =>
+          Boolean(el && window.getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0);
+        const cancels = Array.from(
+          document.querySelectorAll('.pop-temporary-item .btn-usual-cancel, .pop-temporary-item .btn-usual-close, .pop-select-member .btn-usual-cancel, .pop-usual.pop-show .btn-usual-cancel, .pop-usual.pop-show .btn-usual-close')
+        ) as HTMLElement[];
+        for (const c of cancels) {
+          if (isVis(c)) {
+            const $ = (window as any).$ || (window as any).Zepto;
+            if ($) $(c).trigger('tap');
+            else c.click();
+          }
+        }
+      }).catch(() => null);
+    };
+
+    const tempTrayBtn = await this.page.$('.btn-temporary, .btn-item').catch(() => null);
+    if (!tempTrayBtn) return 'FAILED';
+
+    const openedTray = await tempTrayBtn.evaluate((el: any) => {
+      const isVis = (n: HTMLElement | null) =>
+        Boolean(n && window.getComputedStyle(n).display !== 'none' && n.getBoundingClientRect().height > 0);
+      const pop = document.querySelector('.pop-temporary-item, .pop-usual.pop-show .lis-item') as HTMLElement | null;
+      if (isVis(pop)) return true;
+      const $ = (window as any).$ || (window as any).Zepto;
+      if ($) $(el).trigger('tap');
+      else if (typeof el.click === 'function') el.click();
+      return true;
+    }).catch(() => false);
+
+    if (!openedTray) return 'FAILED';
+    await humanReactionDelay(180, 0.12);
+
+    // Wait briefly for the temporary item list to become visible (position: fixed safe)
+    await this.page.waitForFunction(() => {
+      const items = Array.from(document.querySelectorAll('.lis-item, .btn-temporary-small, .btn-temporary-large, .btn-item-small, .btn-item-all')) as HTMLElement[];
+      return items.some(el => window.getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0);
+    }, { timeout: 1500 }).catch(() => null);
+
+    const itemSelector = pType === 'green'
+      ? '.lis-item.item-small, .lis-item[item-id="1"], .btn-temporary-small, .btn-item-small'
+      : pType === 'blue'
+      ? '.lis-item.item-large, .lis-item[item-id="2"], .btn-temporary-large, .btn-item-all'
+      : '.lis-item[item-id="3"], .btn-item-elixir';
+
+    const netPromise = this.deps.combatResolution.waitForNetworkResponse('temporary_item_result.json', 2500);
+
+    const clickPotionRes = await this.page.evaluate((sel: string) => {
+      const isVis = (el: HTMLElement | null) =>
+        Boolean(el && window.getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0);
+      const candidates = Array.from(document.querySelectorAll(sel)) as HTMLElement[];
+      const btn = candidates.find(el => isVis(el)) || null;
+      if (!btn) return { status: 'OUT_OF_STOCK' as const, rect: null as any };
+
+      const cls = String(btn.className || '');
+      const numAttr = btn.getAttribute('num') ?? btn.getAttribute('data-num');
+      const numEl = btn.querySelector('.txt-having-num, .num, .prt-item-num') as HTMLElement | null;
+      const numText = numEl ? (numEl.textContent || '').replace(/[^\d]/g, '') : '';
+      const parsedCount = numAttr !== null ? Number(numAttr) : (numText !== '' ? Number(numText) : 1);
+      if (
+        cls.includes('disable') ||
+        cls.includes('unavailable') ||
+        cls.includes('empty') ||
+        (Number.isFinite(parsedCount) && parsedCount <= 0)
+      ) {
+        return { status: 'OUT_OF_STOCK' as const, rect: null as any };
+      }
+
+      let rect: { x: number; y: number; ox: number; vw: number; vh: number } | null = null;
+      const r = btn.getBoundingClientRect();
+      if (r && r.width > 0 && r.height > 0) {
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        const root = document.querySelector('#wrapper, .contents, .cnt-raid') as HTMLElement | null;
+        const gr = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
+        const useRoot = Boolean(gr && gr.width >= 240 && cx >= gr.left - 8 && cx <= gr.right + 8);
+        rect = {
+          x: cx,
+          y: cy,
+          ox: useRoot ? Math.max(0, gr!.left) : 0,
+          vw: useRoot ? Math.min(gr!.width, window.innerWidth || gr!.width) : (window.innerWidth || 600),
+          vh: window.innerHeight || 960,
+        };
+      }
+
+      const $ = (window as any).$ || (window as any).Zepto;
+      if ($) $(btn).trigger('tap');
+      else if (typeof btn.click === 'function') btn.click();
+      return { status: 'CLICKED' as const, rect };
+    }, itemSelector).catch(() => ({ status: 'FAILED' as const, rect: null as any }));
+
+    if (clickPotionRes.status === 'OUT_OF_STOCK') {
+      await closePotionPopup();
+      await this.deps.combatResolution.dismissCombatDrawersAndPopups();
+      return 'OUT_OF_STOCK';
+    }
+    if (clickPotionRes.status !== 'CLICKED') {
+      await closePotionPopup();
+      await this.deps.combatResolution.dismissCombatDrawersAndPopups();
+      return 'FAILED';
+    }
+
+    if (clickPotionRes.rect) {
+      emitClickTelemetry({
+        m: 'dom',
+        x: Number(clickPotionRes.rect.x.toFixed(1)),
+        y: Number(clickPotionRes.rect.y.toFixed(1)),
+        ox: Number(clickPotionRes.rect.ox.toFixed(1)),
+        oy: 0,
+        vw: Math.round(clickPotionRes.rect.vw),
+        vh: Math.round(clickPotionRes.rect.vh),
+      });
+    }
+
+    await humanReactionDelay(160, 0.12);
+
+    // For Green Potion: select the target frontline character (pos 0..3) inside the member selection modal
+    if (pType === 'green') {
+      const pos = typeof targetCharPos === 'number' && targetCharPos >= 0 && targetCharPos <= 3 ? targetCharPos : 0;
+      await this.page.evaluate((charPos: number) => {
+        const isVis = (el: HTMLElement | null) =>
+          Boolean(el && window.getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0);
+        const popups = Array.from(
+          document.querySelectorAll('.pop-select-member, .pop-temporary-item, .pop-usual.pop-show, #pop .pop-usual, .prt-popup-body')
+        ) as HTMLElement[];
+        const targetSelectors = [
+          `.lis-character${charPos}`,
+          `.btn-command-character[pos="${charPos}"]`,
+          `.btn-character[pos="${charPos}"]`,
+          `[pos="${charPos}"]`,
+          `[data-character-pos="${charPos}"]`,
+        ].join(', ');
+        for (const pop of popups) {
+          if (!isVis(pop)) continue;
+          const targetEl = pop.querySelector(targetSelectors) as HTMLElement | null;
+          if (targetEl && isVis(targetEl)) {
+            const $ = (window as any).$ || (window as any).Zepto;
+            if ($) $(targetEl).trigger('tap');
+            else targetEl.click();
+            return true;
+          }
+        }
+        return false;
+      }, pos).catch(() => false);
+      await humanReactionDelay(140, 0.12);
+    }
+
+    // Confirm OK button if Item Use Confirmation popup is visible
+    await this.page.evaluate(() => {
+      const isVis = (el: HTMLElement | null) =>
+        Boolean(el && window.getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0);
+      const okSelectors = [
+        '.btn-usual-ok.btn-item-use',
+        '.btn-usual-ok.se-use',
+        '.pop-temporary-item .btn-usual-ok',
+        '.pop-select-member .btn-usual-ok',
+        '.pop-usual.pop-show .btn-usual-ok',
+        '#pop .btn-usual-ok',
+      ].join(', ');
+      const candidates = Array.from(document.querySelectorAll(okSelectors)) as HTMLElement[];
+      const okBtn = candidates.find(el => isVis(el)) || null;
+      if (okBtn) {
+        const $ = (window as any).$ || (window as any).Zepto;
+        if ($) $(okBtn).trigger('tap');
+        else okBtn.click();
+      }
+    }).catch(() => null);
+
+    await netPromise;
+    await logNormalDelay(220, 0.12);
+    await closePotionPopup();
+    await this.deps.combatResolution.dismissCombatDrawersAndPopups();
+    return 'USED';
+  }
+
+  /**
    * Uses temporary potion (Green, Blue, or Elixir).
    */
   public async handleHeal(step: WorkflowStep): Promise<boolean> {
@@ -447,73 +633,49 @@ export class CombatExecutionService {
       const stage = (window as any).stage;
       const rawPlayers = stage?.gGameStatus?.player?.param || stage?.pJsnData?.player?.param;
       const players = Array.isArray(rawPlayers) ? rawPlayers : (rawPlayers ? Object.values(rawPlayers) : []);
-      const frontline = players.slice(0, 4).filter((p: any) => p && Number(p.hp) > 0 && p.alive !== 0);
-      if (frontline.length === 0) return { shouldHeal: false, reason: 'no_alive_frontline' };
+      const frontline = players.slice(0, 4);
+      const aliveEntries: Array<{ pos: number; ratio: number; zombie: boolean; strongArmed: boolean }> = [];
 
-      for (const p of frontline as any[]) {
-        const debuffs = p?.condition?.debuff || [];
-        const hasZombie = Array.isArray(debuffs) && debuffs.some((d: any) => {
+      for (let i = 0; i < frontline.length; i++) {
+        const p: any = frontline[i];
+        if (!p || Number(p.hp) <= 0 || p.alive === 0) continue;
+        const max = Number(p.hpmax) || 1;
+        const ratio = Number(p.hp) / max;
+        const debuffs = Array.isArray(p?.condition?.debuff) ? p.condition.debuff : [];
+        const zombie = debuffs.some((d: any) => {
           const st = String(d?.status || '');
           const nm = String(d?.name || '').toLowerCase();
-          return st === '1263' || st === '1397' || nm.includes('zombi') || nm.includes('ゾンビ');
+          return st === '1263' || st === '1397' || nm.includes('zombi') || nm.includes('ゾンビ') || nm.includes('undead') || nm.includes('アンデッド');
         });
-        if (hasZombie) return { shouldHeal: false, reason: 'zombified' };
+        const strongArmed = debuffs.some((d: any) => {
+          const st = String(d?.status || '');
+          const nm = String(d?.name || '').toLowerCase();
+          return st === '1097' || nm.includes('strong armed') || nm.includes('強圧');
+        });
+        aliveEntries.push({ pos: i, ratio, zombie, strongArmed });
       }
 
-      const minRatio = Math.min(...frontline.map((p: any) => {
-        const max = Number(p.hpmax) || 1;
-        return Number(p.hp) / max;
-      }));
-      if (minRatio >= 0.90) return { shouldHeal: false, reason: 'healthy' };
-      return { shouldHeal: true, reason: 'damaged' };
-    }).catch(() => ({ shouldHeal: true, reason: 'unknown' }));
+      if (aliveEntries.length === 0) return { shouldHeal: false, reason: 'no_alive_frontline', lowestPos: 0 };
+      if (aliveEntries.some(e => e.zombie)) return { shouldHeal: false, reason: 'zombified', lowestPos: 0 };
+
+      const eligible = aliveEntries.filter(e => !e.strongArmed);
+      if (eligible.length === 0) return { shouldHeal: false, reason: 'strong_armed', lowestPos: 0 };
+
+      eligible.sort((a, b) => a.ratio - b.ratio);
+      if (eligible[0].ratio >= 0.90) return { shouldHeal: false, reason: 'healthy', lowestPos: eligible[0].pos };
+      return { shouldHeal: true, reason: 'damaged', lowestPos: eligible[0].pos };
+    }).catch(() => ({ shouldHeal: true, reason: 'unknown', lowestPos: 0 }));
 
     if (!partyCheck.shouldHeal) {
       console.log(`[Combat] Skipping ${pType} potion (${partyCheck.reason}).`);
       return true;
     }
 
-    const tempTrayBtn = await this.page.$('.btn-temporary, .btn-item');
-    if (tempTrayBtn) {
-      await tempTrayBtn.evaluate((el: any) => {
-        const pop = document.querySelector('.pop-temporary-item, .pop-usual.pop-show, .lis-item') as HTMLElement;
-        if (pop && pop.offsetParent !== null) return;
-        const $ = (window as any).$ || (window as any).Zepto;
-        if ($) $(el).trigger('tap');
-        else el.click();
-      }).catch(() => null);
-      await humanReactionDelay(180, 0.1);
-    }
-
-    const itemSelector = pType === 'green'
-      ? '.lis-item.item-small:not(.disable), .lis-item[item-id="1"]:not(.disable), .btn-temporary-small:not(.disable), .btn-item-small:not(.disable)'
-      : pType === 'blue'
-      ? '.lis-item.item-large:not(.disable), .lis-item[item-id="2"]:not(.disable), .btn-temporary-large:not(.disable), .btn-item-all:not(.disable)'
-      : '.lis-item[item-id="3"]:not(.disable), .btn-item-elixir:not(.disable)';
-
-    const potionBtn = await this.page.waitForSelector(itemSelector, { visible: true, timeout: 1500 }).catch(() => null);
-    if (potionBtn) {
-      await potionBtn.evaluate((el: any) => {
-        const $ = (window as any).$ || (window as any).Zepto;
-        if ($) $(el).trigger('tap');
-        else el.click();
-      }).catch(() => null);
-      await humanReactionDelay(150, 0.1);
-      const okBtn = await this.page.waitForSelector('.btn-usual-ok.btn-item-use, .btn-usual-ok.se-use, #pop .btn-usual-ok, .pop-temporary-item .btn-usual-ok', { visible: true, timeout: 1200 }).catch(() => null);
-      if (okBtn) {
-        await okBtn.evaluate((el: any) => {
-          if (el.offsetParent === null) return;
-          const $ = (window as any).$ || (window as any).Zepto;
-          if ($) $(el).trigger('tap');
-          else el.click();
-        }).catch(() => null);
-      }
-      await logNormalDelay(250, 0.1);
-      await this.deps.combatResolution.dismissCombatDrawersAndPopups();
-      return true;
-    }
-
-    await this.deps.combatResolution.dismissCombatDrawersAndPopups();
+    const targetPos = typeof step.targetCharacter === 'number'
+      ? Math.max(0, Math.min(3, step.targetCharacter - 1))
+      : partyCheck.lowestPos;
+    const outcome = await this.useBattlePotion(pType, targetPos);
+    if (outcome === 'USED') return true;
     return step.optional ? true : false;
   }
 
@@ -2324,9 +2486,19 @@ export class CombatExecutionService {
     const targetChars = step.characters;
     const healHpThreshold = step.healHpThreshold ?? 0.75;
     const minHealHpThreshold = step.minHealHpThreshold ?? 0.60;
+    const autoPotionEnabled = step.autoPotion !== false;
+    const allowBluePotion = autoPotionEnabled && step.autoBluePotion !== false;
+    const allowGreenPotion = autoPotionEnabled && step.autoGreenPotion !== false;
+    const bluePotionThreshold = step.bluePotionHpThreshold ?? 0.50;
+    const greenPotionThreshold = step.greenPotionHpThreshold ?? 0.45;
     const tacticalMode = step.tacticalSkillsMode ?? (step.skillsTurn1Only === true ? 'turn1_only' : 'smart');
 
-    console.log(`[Workflow] ⚡ [Run ${runNumber}] Initiating Methodological Tactical Auto (max turns: ${maxTurns}, mode: ${tacticalMode}, post-attack wait: ${delayAfterAttack}ms)...`);
+    let bluePotionExhausted = false;
+    let greenPotionExhausted = false;
+
+    console.log(
+      `[Workflow] ⚡ [Run ${runNumber}] Initiating Methodological Tactical Auto (max turns: ${maxTurns}, mode: ${tacticalMode}, autoPotion: ${autoPotionEnabled ? `ON [Blue<${Math.round(bluePotionThreshold * 100)}%, Green<${Math.round(greenPotionThreshold * 100)}%]` : 'OFF'}, post-attack wait: ${delayAfterAttack}ms)...`
+    );
 
     for (let turn = 1; turn <= maxTurns; turn++) {
       if (this.ctx.state.stopRequested) return false;
@@ -2365,10 +2537,110 @@ export class CombatExecutionService {
         }
       }
 
-      // 3. Tactical skills execution
+      // 3. Tactical skills execution (free heal skills fire BEFORE spending limited potions)
       const shouldCastSkills = tacticalMode === 'smart' || (tacticalMode === 'turn1_only' && turn === 1);
       if (shouldCastSkills) {
         await this.executeTacticalReadySkills(targetChars, healHpThreshold, minHealHpThreshold, turn);
+      }
+
+      if (await this.deps.combatResolution.isBattleEnded()) return true;
+
+      // 3b. Automatic Green/Blue Potion Emergency Heal (strictly skips Zombified / Strong Armed; never uses Full Elixir)
+      if (autoPotionEnabled && ((!bluePotionExhausted && allowBluePotion) || (!greenPotionExhausted && allowGreenPotion))) {
+        const hpSnap = await this.page.evaluate((blueT: number) => {
+          const stage = (window as any).stage;
+          const rawPlayers = stage?.gGameStatus?.player?.param || stage?.pJsnData?.player?.param;
+          const players = Array.isArray(rawPlayers) ? rawPlayers : (rawPlayers ? Object.values(rawPlayers) : []);
+          const frontline = players.slice(0, 4);
+          let totalHp = 0;
+          let totalMax = 0;
+          let hasAnyZombie = false;
+          let lowCount = 0;
+          let lowestPos = -1;
+          let lowestRatio = 1.0;
+          let eligibleCount = 0;
+
+          for (let i = 0; i < frontline.length; i++) {
+            const p: any = frontline[i];
+            if (!p || Number(p.hp) <= 0 || p.alive === 0) continue;
+            const cur = Number(p.hp) || 0;
+            const max = Number(p.hpmax) || 1;
+            const ratio = cur / max;
+            totalHp += cur;
+            totalMax += max;
+
+            const debuffs = Array.isArray(p?.condition?.debuff) ? p.condition.debuff : [];
+            const isZombie = debuffs.some((d: any) => {
+              const st = String(d?.status || '');
+              const nm = String(d?.name || '').toLowerCase();
+              return st === '1263' || st === '1397' || nm.includes('zombi') || nm.includes('ゾンビ') || nm.includes('undead') || nm.includes('アンデッド');
+            });
+            const isStrongArmed = debuffs.some((d: any) => {
+              const st = String(d?.status || '');
+              const nm = String(d?.name || '').toLowerCase();
+              return st === '1097' || nm.includes('strong armed') || nm.includes('強圧');
+            });
+            if (isZombie) hasAnyZombie = true;
+            if (!isZombie && !isStrongArmed) {
+              eligibleCount++;
+              if (ratio < Math.min(0.85, blueT + 0.05)) lowCount++;
+              if (ratio < lowestRatio) {
+                lowestRatio = ratio;
+                lowestPos = i;
+              }
+            }
+          }
+
+          return {
+            avgHpRatio: totalMax > 0 ? totalHp / totalMax : 1.0,
+            hasAnyZombie,
+            lowCount,
+            lowestPos,
+            lowestRatio,
+            eligibleCount,
+          };
+        }, bluePotionThreshold).catch(() => null);
+
+        if (hpSnap && hpSnap.eligibleCount > 0) {
+          let healedThisTurn = false;
+          if (
+            allowBluePotion &&
+            !bluePotionExhausted &&
+            !hpSnap.hasAnyZombie &&
+            (hpSnap.avgHpRatio < bluePotionThreshold || hpSnap.lowCount >= 2)
+          ) {
+            console.log(
+              `[Combat] 🧪 [Turn ${turn}] Party HP low (avg ${Math.round(hpSnap.avgHpRatio * 100)}%, ${hpSnap.lowCount} allies damaged). Using Blue Potion...`
+            );
+            const res = await this.useBattlePotion('blue');
+            if (res === 'USED') {
+              healedThisTurn = true;
+              console.log(`[Combat] 💚 [Turn ${turn}] Blue Potion consumed successfully.`);
+            } else if (res === 'OUT_OF_STOCK') {
+              bluePotionExhausted = true;
+              console.log(`[Combat] ℹ️ [Turn ${turn}] Blue Potion exhausted for this battle.`);
+            }
+          }
+
+          if (
+            !healedThisTurn &&
+            allowGreenPotion &&
+            !greenPotionExhausted &&
+            hpSnap.lowestPos !== -1 &&
+            hpSnap.lowestRatio < greenPotionThreshold
+          ) {
+            console.log(
+              `[Combat] 🧪 [Turn ${turn}] Character ${hpSnap.lowestPos + 1} HP critical (${Math.round(hpSnap.lowestRatio * 100)}%). Using Green Potion...`
+            );
+            const res = await this.useBattlePotion('green', hpSnap.lowestPos);
+            if (res === 'USED') {
+              console.log(`[Combat] 💚 [Turn ${turn}] Green Potion consumed on Character ${hpSnap.lowestPos + 1}.`);
+            } else if (res === 'OUT_OF_STOCK') {
+              greenPotionExhausted = true;
+              console.log(`[Combat] ℹ️ [Turn ${turn}] Green Potion exhausted for this battle.`);
+            }
+          }
+        }
       }
 
       if (await this.deps.combatResolution.isBattleEnded()) return true;

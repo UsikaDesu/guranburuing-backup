@@ -29,7 +29,8 @@
       "waitForNetwork": "summon_result.json"
     },
     {
-      "code": "full_auto",
+      "code": "auto",
+      "mode": "full",
       "name": "Native Full Auto + Refresh After Each Attack",
       "reloadAfterAttack": true,
       "delayAfterMs": 400,

@@ -102,6 +102,11 @@ export interface WorkflowStep {
   tacticalSkillsMode?: 'smart' | 'turn1_only' | 'off'; // For smart_full_auto: tactical skill decision engine mode (default: 'smart')
   healHpThreshold?: number;     // For smart_full_auto: only cast Green (Heal) skills if party avg HP drops below this ratio (default: 0.75)
   minHealHpThreshold?: number;  // For smart_full_auto: only cast Green (Heal) skills if any frontline character HP drops below this ratio (default: 0.60)
+  autoPotion?: boolean;         // For smart_full_auto: auto-use Green/Blue temporary potions when HP drops critically low (default: true, never uses Full Elixir)
+  autoBluePotion?: boolean;     // For smart_full_auto: allow auto Blue Potion (All Potion) (default: true when autoPotion !== false)
+  autoGreenPotion?: boolean;    // For smart_full_auto: allow auto Green Potion targeting lowest-HP ally (default: true when autoPotion !== false)
+  bluePotionHpThreshold?: number;  // For smart_full_auto: avg party HP ratio below which Blue Potion triggers (default: 0.50)
+  greenPotionHpThreshold?: number; // For smart_full_auto: single frontline ally HP ratio below which Green Potion triggers (default: 0.45)
   characters?: number[];    // For smart_full_auto: specific character slots to cast skills for (e.g. [1] for MC only)
   quickSummon?: boolean;    // For smart_full_auto: whether to cast quick summon on turn 1 (default: true)
   optional?: boolean;       // If true, step failure does not abort the run

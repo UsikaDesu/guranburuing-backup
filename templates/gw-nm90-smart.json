@@ -18,7 +18,10 @@
       "name": "Smart Full Auto (Tactical Skills + Quick Summon + Reload)",
       "delayAfterMs": 350,
       "tacticalSkillsMode": "smart",
-      "quickSummon": true
+      "quickSummon": true,
+      "autoPotion": true,
+      "greenPotionHpThreshold": 0.45,
+      "bluePotionHpThreshold": 0.5
     },
     {
       "code": "confirm_result",
