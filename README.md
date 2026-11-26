@@ -78,31 +78,32 @@ Setelah tahap ini selesai, bot bisa dijalankan di background (Headless) tanpa pe
 
 ---
 
-## Cara Menjalankan Bot (Web Dashboard)
+## Cara Menjalankan Bot (App Mode & Web Dashboard)
 
-Klik ganda file **`Start-GBF-UI.bat`** di folder utama (atau jalankan `bun run ui` di terminal). Browser otomatis membuka **`http://localhost:3030`**.
+Klik ganda file **`Start-GBF-UI.bat`** di folder utama (atau jalankan `bun run ui` di terminal). Sistem otomatis membuka **GBF Control Panel** dalam jendela App mandiri (tanpa address bar dan tab browser) pada **`http://localhost:3030`**.
 
 ### Fitur Utama di Dashboard
 
-- **Multi-Akun Bersamaan**: Pilih akun di panel kiri untuk mengatur dan menjalankan workflow masing-masing akun secara terpisah. Kamu juga bisa membuka dua tab dashboard sekaligus lewat `http://localhost:3030/?account=acc1` dan `http://localhost:3030/?account=acc2`.
-- **Pengaturan & Preset Terpisah per Akun**: Profil kecepatan (`stealth`, `fast`, `turbo`), `Execution Mode` (`hybrid` / `dom`), speedup animasi, dan preset terakhir diingat terpisah untuk tiap akun. Selama workflow berjalan, tombol pengaturan otomatis dikunci agar tidak salah pencet.
-- **Mode Berhenti & Stop Halus**:
-  - Pilih berhenti berdasarkan **Jumlah Run**, **Durasi (Menit)**, atau **Tanpa Batas**.
-  - Klik **Hentikan** sekali akan menunggu battle dan layar result selesai dulu lalu berhenti bersih (tidak memutus di tengah battle). Klik kedua (**Paksa Stop Sekarang**) jika perlu mematikan paksa.
-- **Live Preview & Mode Hemat CPU/RAM**:
-  - Aktifkan **Live Preview** untuk memantau layar Chrome Headless secara langsung, termasuk klik atau ketik kode saat CAPTCHA muncul.
-  - Centang **Mode Hemat CPU/RAM** (khusus mode Headless) untuk meringankan penggunaan VGA dan RAM saat farming lama.
-  - Gunakan tombol **Tutup Chrome Bot** untuk menutup jendela Chrome bot dan membebaskan RAM saat sedang tidak dipakai.
-- **Statistik Akun & Peta Klik Mouse**:
-  - Mencatat total run, jam aktif, jumlah dan frekuensi CAPTCHA (hanya menghitung waktu aktif bot, bukan saat AFK), serta heatmap persebaran klik mouse secara realtime.
-- **Mode Log Simple vs Debug**:
-  - Gunakan **Mode Simple** untuk melihat ringkasan rapi tiap run (sukses/gagal, durasi, honors), atau **Mode Debug** untuk log teknis lengkap.
+- **Multi-Akun Bersamaan**: Bilah status semua akun selalu terlihat di bagian atas sehingga kamu bisa memantau dan berpindah antar akun dengan sekali klik. Bisa juga membuka dua jendela lewat `http://localhost:3030/?account=acc1` dan `?account=acc2`.
+- **Tab Kontrol Ringkas (`Workflow` | `Kecepatan` | `Statistik & Peta`)**: Pengaturan kecepatan, `Execution Mode` (`hybrid`/`dom`), speedup animasi, dan preset terakhir diingat terpisah per akun. Selama workflow berjalan, tombol pengaturan otomatis dikunci agar tidak salah pencet.
+- **Editor Preset Visual & Rekam Rotasi (Macro)**: Buat/edit rotasi per-turn lewat dropdown tanpa mengetik JSON, atau klik **Rekam Rotasi** lalu mainkan 1 battle secara manual agar Turn 1, Turn 2, dst otomatis berubah menjadi preset workflow.
+- **Mode Berhenti & Stop Halus**: Bisa berhenti berdasarkan **Jumlah Run**, **Durasi (Menit)**, atau **Tanpa Batas**. Klik **Hentikan** sekali akan menunggu battle dan layar result selesai dulu lalu berhenti bersih; klik kedua (**Paksa Stop Sekarang**) untuk mematikan paksa.
+- **Auto-Heal Potion di Smart Full Auto**: Otomatis memprioritaskan skill heal gratis, lalu memakai **Blue Potion** (< 50% HP) atau **Green Potion** (< 45% HP pada karakter terendah) dengan proteksi anti-Zombified & Strong Armed.
+- **Live Preview & Mode Hemat CPU/RAM**: Pantau layar Chrome Headless secara langsung (termasuk klik/ketik manual saat CAPTCHA muncul), plus tombol **Tutup Chrome Bot** untuk membebaskan RAM.
+- **Notifikasi Suara & Desktop**: Alarm bunyi bawaan (bisa di-mute) dan popup notifikasi Windows/browser saat muncul **CAPTCHA**, **Gold Bar drop**, atau **sesi selesai**.
+- **Statistik Akun & Peta Klik Mouse**: Mencatat total run, jam aktif, frekuensi CAPTCHA, dan heatmap persebaran klik mouse secara realtime.
+- **Mode Log Simple vs Debug**: Pilih **Mode Simple** untuk ringkasan rapi tiap run (sukses/gagal, durasi, honors), atau **Mode Debug** untuk log teknis lengkap.
 
 ---
 
 ## Mengedit atau Membuat Preset Workflow
 
-Semua preset tersimpan sebagai file JSON di folder `templates/`. Kamu bisa mengeditnya langsung dari tombol **Edit JSON** di dashboard atau membuat file baru di `templates/`.
+Semua preset tersimpan sebagai file JSON di folder `templates/`. Kamu bisa membuatnya dengan 3 cara:
+1. Klik **Rekam Rotasi** di dashboard lalu mainkan 1 battle manual.
+2. Klik **Buat Baru** / **Edit Preset** di dashboard memakai **Editor Visual** (atau pindah ke **Mode JSON**).
+3. Edit langsung file di `templates/` lalu validasi dengan `bun run workflow:validate`.
+
+> **Panduan Lengkap & Contoh Preset:** Baca **[Wiki Panduan Preset & Fitur Lengkap](./docs/WIKI.md)** untuk referensi semua field, seluruh kode aksi (`skill`, `summon`, `auto` + `reloadAfterAttack`, `smart_full_auto` + Auto Potion, `repeat`, `guard`, `wait_wave`), serta 6 contoh preset siap pakai (1T burst, 2-3T manual, NM150 FA Refresh, Smart FA, PBHL Raid Finder, dan Multi-Wave).
 
 Contoh struktur sederhana:
 

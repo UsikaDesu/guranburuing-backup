@@ -1003,6 +1003,586 @@ interface ScreencastHub {
 const previewSessions = new Map<number, CdpPreviewSession>();
 const screencastHubs = new Map<number, ScreencastHub>();
 
+interface RecordedMacroStep {
+  turn: number;
+  label: string;
+  step: Record<string, any>;
+  ts: number;
+}
+
+interface AccountMacroRecorder {
+  active: boolean;
+  accountId: string;
+  port: number;
+  startedAt: number;
+  questUrl: string;
+  supporterPriority: string[];
+  chargeAttack: 'on' | 'off' | null;
+  currentTurn: number;
+  inBattle: boolean;
+  lastBattleUrl: string;
+  fullAutoActive: boolean;
+  resultReached: boolean;
+  steps: RecordedMacroStep[];
+  lastHint: {
+    kind: 'skill' | 'summon' | 'quick_call' | null;
+    character?: number;
+    skill?: number;
+    slot?: number;
+    summonId?: string;
+    name?: string;
+    ts: number;
+  };
+  listenerRef: ((method: string, params: any) => void) | null;
+  listenerSession: CdpPreviewSession | null;
+  injectedScriptId: string | null;
+}
+
+const macroRecorders = new Map<string, AccountMacroRecorder>();
+
+const MACRO_RECORDER_OBSERVER_SCRIPT = `
+(function() {
+  if (window.__gbfMacroObserverActive) return;
+  window.__gbfMacroObserverActive = true;
+
+  function emit(obj) {
+    try {
+      if (typeof window.__gbfMacroEvent === 'function') {
+        window.__gbfMacroEvent(JSON.stringify(obj));
+      }
+    } catch (e) {}
+  }
+
+  function getTurn() {
+    try {
+      var st = window.stage;
+      var t = Number((st && st.pJsnData && st.pJsnData.turn) || (st && st.gGameStatus && st.gGameStatus.turn) || 0);
+      return Number.isFinite(t) && t > 0 ? t : 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  function onPointer(ev) {
+    if (!window.__gbfMacroObserverActive) return;
+    var el = ev.target;
+    if (!el || typeof el.closest !== 'function') return;
+
+    // 1. Skill click hint
+    var abilEl = el.closest('[class*="ability-character-num-"], .lis-ability');
+    if (abilEl) {
+      var cls = String(abilEl.className || '');
+      var m = cls.match(/ability-character-num-(\\d)-(\\d)/);
+      if (!m) {
+        var inner = abilEl.querySelector && abilEl.querySelector('[class*="ability-character-num-"]');
+        if (inner) m = String(inner.className || '').match(/ability-character-num-(\\d)-(\\d)/);
+      }
+      var charNum = m ? Number(m[1]) : 0;
+      var skillNum = m ? Number(m[2]) : 0;
+      if (!charNum || !skillNum) {
+        var posAttr = abilEl.getAttribute && abilEl.getAttribute('pos');
+        var charaWrap = abilEl.closest('.prt-command-chara');
+        var cm = charaWrap ? String(charaWrap.className || '').match(/chara(\\d)/) : null;
+        if (cm && posAttr !== null) {
+          charNum = Number(cm[1]);
+          skillNum = Number(posAttr) + 1;
+        }
+      }
+      if (charNum >= 1 && charNum <= 4 && skillNum >= 1 && skillNum <= 4) {
+        var abilName = (abilEl.getAttribute && abilEl.getAttribute('ability-name')) || '';
+        emit({ type: 'skill_hint', character: charNum, skill: skillNum, name: abilName, turn: getTurn() });
+        return;
+      }
+    }
+
+    // 2. Quick Summon hint
+    if (el.closest('.btn-quick-summon, #js-btn-quick-summon')) {
+      emit({ type: 'quick_summon_hint', turn: getTurn() });
+      return;
+    }
+
+    // 3. Summon Slot hint
+    var sumEl = el.closest('.lis-summon[pos]');
+    if (sumEl) {
+      var slot = Number(sumEl.getAttribute('pos') || 0);
+      var sumId = sumEl.getAttribute('summon-id') || '';
+      var sumNameEl = sumEl.querySelector && sumEl.querySelector('.prt-summon-name, .txt-summon-name');
+      var sumName = sumNameEl ? String(sumNameEl.textContent || '').trim() : '';
+      if (slot >= 1 && slot <= 6) {
+        emit({ type: 'summon_hint', slot: slot, summonId: sumId, name: sumName, turn: getTurn() });
+        return;
+      }
+    }
+
+    // 4. Full Auto / Semi Auto button
+    var autoEl = el.closest('.btn-auto, .btn-ability-auto, #btn-auto');
+    if (autoEl) {
+      var isSemi = String(autoEl.className || '').includes('semi');
+      emit({ type: 'auto_click', mode: isSemi ? 'semi' : 'full', turn: getTurn() });
+      return;
+    }
+
+    // 5. Guard All button
+    if (el.closest('.btn-guard-all')) {
+      emit({ type: 'guard_click', turn: getTurn() });
+      return;
+    }
+
+    // 6. Charge Attack (Ougi) toggle
+    var lockEl = el.closest('.btn-lock');
+    if (lockEl) {
+      var lockCls = String(lockEl.className || '');
+      if (lockCls.includes('lock0')) {
+        emit({ type: 'ougi_toggle', nextState: 'off', turn: getTurn() });
+      } else if (lockCls.includes('lock1')) {
+        emit({ type: 'ougi_toggle', nextState: 'on', turn: getTurn() });
+      }
+      return;
+    }
+
+    // 7. Supporter selection card
+    var supEl = el.closest('.btn-supporter');
+    if (supEl) {
+      var nameNode = supEl.querySelector && supEl.querySelector('.prt-summon-name, .txt-summon-name, .prt-supporter-name');
+      var rawName = nameNode ? String(nameNode.textContent || '').trim() : '';
+      var cleanName = rawName.replace(/Lvl\\s*\\d+/i, '').replace(/\\s+/g, ' ').trim();
+      emit({ type: 'supporter_pick', name: cleanName, url: window.location.href });
+    }
+  }
+
+  document.addEventListener('pointerdown', onPointer, true);
+  window.addEventListener('hashchange', function() {
+    if (!window.__gbfMacroObserverActive) return;
+    emit({ type: 'hash_change', url: window.location.href, hash: window.location.hash, turn: getTurn() });
+  });
+})();
+`;
+
+function getRecorderSnapshot(accountId: string) {
+  const rec = macroRecorders.get(accountId);
+  if (!rec) {
+    return {
+      active: false,
+      accountId,
+      questUrl: '',
+      supporterPriority: [],
+      chargeAttack: null,
+      currentTurn: 1,
+      inBattle: false,
+      fullAutoActive: false,
+      resultReached: false,
+      steps: [],
+    };
+  }
+  return {
+    active: rec.active,
+    accountId: rec.accountId,
+    startedAt: rec.startedAt,
+    questUrl: rec.questUrl,
+    supporterPriority: rec.supporterPriority,
+    chargeAttack: rec.chargeAttack,
+    currentTurn: rec.currentTurn,
+    inBattle: rec.inBattle,
+    fullAutoActive: rec.fullAutoActive,
+    resultReached: rec.resultReached,
+    steps: rec.steps,
+  };
+}
+
+function getAllRecordersRecord(): Record<string, ReturnType<typeof getRecorderSnapshot>> {
+  const out: Record<string, ReturnType<typeof getRecorderSnapshot>> = {};
+  for (const id of macroRecorders.keys()) {
+    out[id] = getRecorderSnapshot(id);
+  }
+  return out;
+}
+
+function buildTemplateFromRecorder(rec: AccountMacroRecorder) {
+  const account = AccountRegistry.getAccountById(rec.accountId);
+  const accName = account ? account.name : rec.accountId;
+  const steps = rec.steps.map(s => ({ ...s.step }));
+  const hasConfirm = steps.some(s => s.code === 'confirm_result');
+  if (!hasConfirm && steps.length > 0) {
+    steps.push({ code: 'confirm_result', name: 'Confirm Battle Result & Rerun' });
+  }
+  const tmpl: Record<string, any> = {
+    name: `Rekaman Rotasi (${accName})`,
+    description: `Hasil rekaman otomatis ${steps.length} step (${rec.currentTurn} turn).`,
+    accountId: rec.accountId,
+    mode: 'combat',
+    questUrl: rec.questUrl || 'https://game.granbluefantasy.jp/#quest/supporter/',
+    isSolo: true,
+    supporterPriority: rec.supporterPriority.slice(0, 4),
+    humanMotor: true,
+    stopOnCaptcha: true,
+    autoElixir: true,
+    autoBerry: false,
+    speedProfile: 'fast',
+    steps,
+  };
+  if (rec.chargeAttack === 'on' || rec.chargeAttack === 'off') {
+    tmpl.chargeAttack = rec.chargeAttack;
+  }
+  return tmpl;
+}
+
+function broadcastRecorderUpdate(accountId: string): void {
+  broadcastEvent('recorder', {
+    accountId,
+    recorder: getRecorderSnapshot(accountId),
+    recorders: getAllRecordersRecord(),
+  });
+}
+
+function recordMacroStep(rec: AccountMacroRecorder, step: Record<string, any>, label: string, turnOverride?: number): void {
+  const turn = turnOverride && turnOverride > 0 ? turnOverride : rec.currentTurn;
+  rec.steps.push({ turn, label, step, ts: Date.now() });
+  broadcastRecorderUpdate(rec.accountId);
+}
+
+function handleRecorderUrlUpdate(rec: AccountMacroRecorder, url: string, isFrameNavigation: boolean): void {
+  if (!url) return;
+  const hashIdx = url.indexOf('#');
+  const hash = hashIdx >= 0 ? url.slice(hashIdx) : '';
+
+  if (hash.startsWith('#quest/supporter/') || hash.startsWith('#replicard/supporter/')) {
+    if (rec.questUrl !== url) {
+      rec.questUrl = url;
+      broadcastRecorderUpdate(rec.accountId);
+    }
+    return;
+  }
+
+  const isBattleHash = /^#(raid(_multi|_semi)?|battle)\/\d+/.test(hash) || hash.includes('replicard/battle');
+  if (isBattleHash) {
+    const sameBattleReload = isFrameNavigation && rec.inBattle && rec.lastBattleUrl === url;
+    rec.inBattle = true;
+    rec.lastBattleUrl = url;
+
+    if (sameBattleReload && rec.steps.length > 0) {
+      const last = rec.steps[rec.steps.length - 1];
+      const sinceLast = Date.now() - last.ts;
+      if (rec.fullAutoActive) {
+        // Upgrade active Full Auto step to reloadAfterAttack instead of spamming reload entries
+        for (let i = rec.steps.length - 1; i >= 0; i--) {
+          if (rec.steps[i].step.code === 'auto') {
+            if (!rec.steps[i].step.reloadAfterAttack) {
+              rec.steps[i].step.reloadAfterAttack = true;
+              rec.steps[i].label = 'Full Auto + Refresh F5';
+              broadcastRecorderUpdate(rec.accountId);
+            }
+            break;
+          }
+        }
+      } else if (!(last.step.code === 'reload' && sinceLast < 2000)) {
+        // Reload belongs to the turn that just attacked (or current turn if reloading mid-turn)
+        const reloadTurn = last.step.code === 'attack' ? last.turn : rec.currentTurn;
+        recordMacroStep(rec, { code: 'reload', name: 'Reload F5' }, 'Reload (F5)', reloadTurn);
+      }
+    }
+    return;
+  }
+
+  if (hash.startsWith('#result/') || hash.startsWith('#result_multi/')) {
+    rec.inBattle = false;
+    if (!rec.resultReached) {
+      rec.resultReached = true;
+      const alreadyHasConfirm = rec.steps.some(s => s.step.code === 'confirm_result');
+      if (!alreadyHasConfirm) {
+        recordMacroStep(rec, { code: 'confirm_result', name: 'Confirm Battle Result & Rerun' }, 'Result Screen (Selesai)', rec.currentTurn);
+      } else {
+        broadcastRecorderUpdate(rec.accountId);
+      }
+    }
+  }
+}
+
+async function stopMacroRecorder(accountId: string): Promise<AccountMacroRecorder | null> {
+  const rec = macroRecorders.get(accountId);
+  if (!rec) return null;
+  rec.active = false;
+
+  if (rec.listenerSession) {
+    if (rec.listenerRef) {
+      rec.listenerSession.eventListeners.delete(rec.listenerRef);
+    }
+    if (rec.injectedScriptId) {
+      sendCdpFireAndForget(rec.listenerSession, 'Page.removeScriptToEvaluateOnNewDocument', {
+        identifier: rec.injectedScriptId,
+      });
+    }
+    sendCdpFireAndForget(rec.listenerSession, 'Runtime.evaluate', {
+      expression: 'window.__gbfMacroObserverActive = false;',
+    });
+  }
+  rec.listenerRef = null;
+  rec.listenerSession = null;
+  rec.injectedScriptId = null;
+
+  broadcastRecorderUpdate(accountId);
+  return rec;
+}
+
+async function startMacroRecorder(accountId: string, port: number): Promise<{ ok: true; recorder: ReturnType<typeof getRecorderSnapshot> } | { ok: false; status: number; error: string }> {
+  const target = await resolveCdpTarget(port);
+  if (!target) {
+    return {
+      ok: false,
+      status: 404,
+      error: `Chrome port ${port} belum aktif. Klik "Buka GBF (Headless)" atau buka Chrome bot dulu sebelum merekam.`,
+    };
+  }
+
+  await stopMacroRecorder(accountId);
+  const session = await getOrCreatePreviewSession(port, target);
+
+  const rec: AccountMacroRecorder = {
+    active: true,
+    accountId,
+    port,
+    startedAt: Date.now(),
+    questUrl: target.url && (target.url.includes('#quest/supporter/') || target.url.includes('#replicard/supporter/')) ? target.url : '',
+    supporterPriority: [],
+    chargeAttack: null,
+    currentTurn: 1,
+    inBattle: /#(raid(_multi|_semi)?|battle)\/\d+/.test(target.url || '') || (target.url || '').includes('replicard/battle'),
+    lastBattleUrl: target.url || '',
+    fullAutoActive: false,
+    resultReached: false,
+    steps: [],
+    lastHint: { kind: null, ts: 0 },
+    listenerRef: null,
+    listenerSession: session,
+    injectedScriptId: null,
+  };
+
+  macroRecorders.set(accountId, rec);
+
+  await sendCdpPreviewCommand(port, target, 'Network.enable').catch(() => null);
+  await sendCdpPreviewCommand(port, target, 'Page.enable').catch(() => null);
+  await sendCdpPreviewCommand(port, target, 'Runtime.enable').catch(() => null);
+  await sendCdpPreviewCommand(port, target, 'Runtime.addBinding', { name: '__gbfMacroEvent' }).catch(() => null);
+
+  const addedScript = await sendCdpPreviewCommand(port, target, 'Page.addScriptToEvaluateOnNewDocument', {
+    source: MACRO_RECORDER_OBSERVER_SCRIPT,
+  }).catch(() => null);
+  if (addedScript && typeof addedScript.identifier === 'string') {
+    rec.injectedScriptId = addedScript.identifier;
+  }
+  await sendCdpPreviewCommand(port, target, 'Runtime.evaluate', {
+    expression: MACRO_RECORDER_OBSERVER_SCRIPT,
+  }).catch(() => null);
+
+  const onCdpEvent = (method: string, params: any) => {
+    if (!rec.active) return;
+
+    // 1. In-page DOM observer binding events
+    if (method === 'Runtime.bindingCalled' && params?.name === '__gbfMacroEvent') {
+      let ev: any;
+      try {
+        ev = JSON.parse(String(params.payload || '{}'));
+      } catch {
+        return;
+      }
+      if (typeof ev.turn === 'number' && ev.turn > rec.currentTurn) {
+        rec.currentTurn = ev.turn;
+      }
+      if (ev.type === 'skill_hint') {
+        rec.lastHint = { kind: 'skill', character: ev.character, skill: ev.skill, name: ev.name, ts: Date.now() };
+      } else if (ev.type === 'quick_summon_hint') {
+        rec.lastHint = { kind: 'quick_call', ts: Date.now() };
+      } else if (ev.type === 'summon_hint') {
+        rec.lastHint = { kind: 'summon', slot: ev.slot, summonId: ev.summonId, name: ev.name, ts: Date.now() };
+      } else if (ev.type === 'auto_click') {
+        rec.fullAutoActive = !rec.fullAutoActive;
+        if (rec.fullAutoActive) {
+          const mode = ev.mode === 'semi' ? 'semi' : 'full';
+          const alreadyHasAuto = rec.steps.length > 0 && rec.steps[rec.steps.length - 1].step.code === 'auto';
+          if (!alreadyHasAuto) {
+            recordMacroStep(
+              rec,
+              { code: 'auto', mode, reloadAfterAttack: false, delayAfterMs: 400, timeoutMs: 600000 },
+              mode === 'semi' ? 'Semi Auto' : 'Full Auto'
+            );
+          }
+        }
+      } else if (ev.type === 'guard_click') {
+        const last = rec.steps[rec.steps.length - 1];
+        if (!last || last.step.code !== 'guard' || Date.now() - last.ts > 1500) {
+          recordMacroStep(rec, { code: 'guard', name: 'Guard All' }, 'Guard All');
+        }
+      } else if (ev.type === 'ougi_toggle') {
+        rec.chargeAttack = ev.nextState === 'off' ? 'off' : 'on';
+        broadcastRecorderUpdate(rec.accountId);
+      } else if (ev.type === 'supporter_pick') {
+        if (ev.url && (ev.url.includes('#quest/supporter/') || ev.url.includes('#replicard/supporter/'))) {
+          rec.questUrl = ev.url;
+        }
+        const cleaned = String(ev.name || '').trim();
+        if (cleaned && !rec.supporterPriority.includes(cleaned)) {
+          rec.supporterPriority.push(cleaned);
+        }
+        broadcastRecorderUpdate(rec.accountId);
+      } else if (ev.type === 'hash_change') {
+        handleRecorderUrlUpdate(rec, String(ev.url || ''), false);
+      }
+      return;
+    }
+
+    // 2. Navigation & F5 reload detection
+    if (method === 'Page.frameNavigated' && params?.frame && !params.frame.parentId) {
+      handleRecorderUrlUpdate(rec, String(params.frame.url || ''), true);
+      return;
+    }
+    if (method === 'Page.navigatedWithinDocument' && params?.url) {
+      handleRecorderUrlUpdate(rec, String(params.url || ''), false);
+      return;
+    }
+
+    // 3. Authoritative GBF Combat Network Requests
+    if (method === 'Network.requestWillBeSent' && params?.request?.url) {
+      const reqUrl = String(params.request.url);
+      let postObj: any = null;
+      if (typeof params.request.postData === 'string' && params.request.postData.trim().startsWith('{')) {
+        try {
+          postObj = JSON.parse(params.request.postData);
+        } catch {}
+      }
+
+      if (reqUrl.includes('ability_result.json')) {
+        // Ignore auto-casted skills while Full Auto is active
+        if (rec.fullAutoActive) return;
+
+        const charFromNet = postObj && postObj.ability_character_num !== undefined ? Number(postObj.ability_character_num) + 1 : 0;
+        const aimFromNet = postObj && postObj.ability_aim_num !== undefined && postObj.ability_aim_num !== '' ? Number(postObj.ability_aim_num) + 1 : 0;
+        const abilId = postObj && postObj.ability_id ? String(postObj.ability_id) : '';
+        const hintFresh = rec.lastHint.kind === 'skill' && Date.now() - rec.lastHint.ts < 6000;
+
+        const commitSkill = (cNum: number, sNum: number, abilName?: string) => {
+          if (!rec.active) return;
+          const safeC = cNum >= 1 && cNum <= 4 ? cNum : 1;
+          const safeS = sNum >= 1 && sNum <= 4 ? sNum : 1;
+          const stepObj: Record<string, any> = {
+            code: 'skill',
+            character: safeC,
+            skill: safeS,
+            ensureCast: true,
+            waitForNetwork: 'ability_result.json',
+          };
+          if (aimFromNet >= 1 && aimFromNet <= 4) {
+            stepObj.targetCharacter = aimFromNet;
+          }
+          const lbl = `Skill C${safeC}S${safeS}` + (aimFromNet >= 1 && aimFromNet <= 4 ? ` -> C${aimFromNet}` : '') + (abilName ? ` (${abilName})` : '');
+          recordMacroStep(rec, stepObj, lbl);
+        };
+
+        if (hintFresh && rec.lastHint.character && rec.lastHint.skill && (!charFromNet || rec.lastHint.character === charFromNet)) {
+          const { character, skill, name } = rec.lastHint;
+          rec.lastHint = { kind: null, ts: 0 };
+          commitSkill(character, skill, name);
+        } else if (abilId && rec.listenerSession) {
+          // Resolve exact skill slot 1..4 from stage.pJsnData.ability
+          sendCdpPreviewCommand(port, target, 'Runtime.evaluate', {
+            returnByValue: true,
+            expression: `(function(aid, cHint){
+              try {
+                var map = window.stage && window.stage.pJsnData && window.stage.pJsnData.ability || {};
+                for (var k in map) {
+                  var ch = map[k];
+                  if (!ch || !ch.list) continue;
+                  var cNum = (ch.pos !== undefined ? Number(ch.pos) : Number(k) - 1) + 1;
+                  for (var sk in ch.list) {
+                    var ab = Array.isArray(ch.list[sk]) ? ch.list[sk][0] : ch.list[sk];
+                    if (ab && String(ab['ability-id']) === String(aid)) {
+                      return { character: cNum, skill: Number(sk), name: String(ab['ability-name'] || '') };
+                    }
+                  }
+                }
+              } catch (e) {}
+              return { character: cHint || 1, skill: 1, name: '' };
+            })(${JSON.stringify(abilId)}, ${charFromNet || 1})`,
+          }).then(res => {
+            const val = res?.result?.value || { character: charFromNet || 1, skill: 1, name: '' };
+            commitSkill(Number(val.character) || 1, Number(val.skill) || 1, val.name || '');
+          }).catch(() => {
+            commitSkill(charFromNet || 1, 1);
+          });
+        } else {
+          commitSkill(charFromNet || 1, 1);
+        }
+        return;
+      }
+
+      if (reqUrl.includes('summon_result.json')) {
+        if (rec.fullAutoActive) return;
+        const hintAge = Date.now() - rec.lastHint.ts;
+        if (rec.lastHint.kind === 'quick_call' && hintAge < 5000) {
+          rec.lastHint = { kind: null, ts: 0 };
+          recordMacroStep(rec, { code: 'quick_call', waitForNetwork: 'summon_result.json' }, 'Quick Summon');
+          return;
+        }
+        if (rec.lastHint.kind === 'summon' && rec.lastHint.slot && hintAge < 8000) {
+          const slot = rec.lastHint.slot;
+          const sumName = rec.lastHint.name || '';
+          rec.lastHint = { kind: null, ts: 0 };
+          recordMacroStep(
+            rec,
+            { code: 'summon', slot, ensureCast: true, waitForNetwork: 'summon_result.json' },
+            `Summon Slot ${slot}` + (sumName ? ` (${sumName})` : '')
+          );
+          return;
+        }
+        const sumId = postObj && postObj.summon_id ? String(postObj.summon_id) : '';
+        if (sumId) {
+          sendCdpPreviewCommand(port, target, 'Runtime.evaluate', {
+            returnByValue: true,
+            expression: `(function(sid){
+              try {
+                var el = document.querySelector('.lis-summon[summon-id="' + sid + '"]');
+                if (el) return Number(el.getAttribute('pos') || 0);
+              } catch (e) {}
+              return 0;
+            })(${JSON.stringify(sumId)})`,
+          }).then(res => {
+            const slot = Number(res?.result?.value || 0);
+            if (slot >= 1 && slot <= 6) {
+              recordMacroStep(rec, { code: 'summon', slot, ensureCast: true, waitForNetwork: 'summon_result.json' }, `Summon Slot ${slot}`);
+            } else {
+              recordMacroStep(rec, { code: 'quick_call', waitForNetwork: 'summon_result.json' }, 'Quick Summon');
+            }
+          }).catch(() => {
+            recordMacroStep(rec, { code: 'quick_call', waitForNetwork: 'summon_result.json' }, 'Quick Summon');
+          });
+        } else {
+          recordMacroStep(rec, { code: 'quick_call', waitForNetwork: 'summon_result.json' }, 'Quick Summon');
+        }
+        return;
+      }
+
+      if (reqUrl.includes('normal_attack_result.json')) {
+        if (rec.fullAutoActive) return;
+        const turnNow = rec.currentTurn;
+        recordMacroStep(rec, { code: 'attack', waitForNetwork: 'normal_attack_result.json' }, 'Attack', turnNow);
+        rec.currentTurn = turnNow + 1;
+        broadcastRecorderUpdate(rec.accountId);
+        return;
+      }
+
+      if (reqUrl.includes('temporary_item_result.json')) {
+        const itemId = String(postObj?.item_id || '');
+        const pType = itemId === '2' ? 'blue' : (itemId === '3' ? 'elixir' : 'green');
+        const label = pType === 'blue' ? 'Blue Potion' : (pType === 'elixir' ? 'Full Elixir' : 'Green Potion');
+        recordMacroStep(rec, { code: 'heal', potionType: pType }, `Heal (${label})`);
+      }
+    }
+  };
+
+  rec.listenerRef = onCdpEvent;
+  session.eventListeners.add(onCdpEvent);
+  broadcastRecorderUpdate(accountId);
+  return { ok: true, recorder: getRecorderSnapshot(accountId) };
+}
+
 function closePreviewSession(port: number): void {
   const existing = previewSessions.get(port);
   if (!existing) return;
@@ -1334,6 +1914,26 @@ async function startDashboardServer(): Promise<void> {
     return fs.readFileSync(DASHBOARD_HTML_PATH, 'utf-8');
   });
 
+  app.get('/dashboard-manifest.json', async (_req: FastifyRequest, reply: FastifyReply) => {
+    const manifestPath = path.join(ROOT_DIR, 'public', 'dashboard-manifest.json');
+    if (!fs.existsSync(manifestPath)) {
+      reply.code(404);
+      return { error: 'Manifest not found.' };
+    }
+    reply.type('application/manifest+json; charset=utf-8');
+    return fs.readFileSync(manifestPath, 'utf-8');
+  });
+
+  app.get('/dashboard-icon.svg', async (_req: FastifyRequest, reply: FastifyReply) => {
+    const iconPath = path.join(ROOT_DIR, 'public', 'dashboard-icon.svg');
+    if (!fs.existsSync(iconPath)) {
+      reply.code(404);
+      return { error: 'Icon not found.' };
+    }
+    reply.type('image/svg+xml; charset=utf-8');
+    return fs.readFileSync(iconPath, 'utf-8');
+  });
+
   app.get('/api/state', async (req: FastifyRequest) => {
     const queryAccountId = String((req.query as any)?.accountId || '').trim();
     const accountsRaw = AccountRegistry.loadAccounts();
@@ -1380,6 +1980,7 @@ async function startDashboardServer(): Promise<void> {
       schedules,
       settingsByAccount,
       statsByAccount,
+      recorders: getAllRecordersRecord(),
       job: jobs[defaultId] || getOrCreateJobState(defaultId),
       schedule: schedules[defaultId] || getOrCreateScheduleState(defaultId),
       accounts,
@@ -2252,6 +2853,61 @@ async function startDashboardServer(): Promise<void> {
     }
   });
 
+  app.post('/api/recorder/start', async (req: FastifyRequest, reply: FastifyReply) => {
+    const body = (req.body as any) || {};
+    const accountId = String(body.accountId || 'acc1').trim();
+    const account = AccountRegistry.getAccountById(accountId);
+    if (!account) {
+      reply.code(400);
+      return { error: `Akun "${accountId}" tidak ditemukan.` };
+    }
+    const job = getOrCreateJobState(account.id);
+    if (job.running && activeProcs.has(account.id)) {
+      reply.code(409);
+      return { error: `Hentikan workflow akun ${account.name} terlebih dahulu sebelum merekam rotasi.` };
+    }
+    const res = await startMacroRecorder(account.id, account.cdpPort);
+    if (!res.ok) {
+      reply.code(res.status);
+      return { error: res.error };
+    }
+    appendLog(account.id, 'system', `[Dashboard] [${account.id}] Perekam Rotasi (Macro Recorder) dimulai pada Chrome port ${account.cdpPort}.`);
+    return { success: true, recorder: res.recorder, recorders: getAllRecordersRecord() };
+  });
+
+  app.post('/api/recorder/stop', async (req: FastifyRequest) => {
+    const body = (req.body as any) || {};
+    const accountId = String(body.accountId || 'acc1').trim();
+    const rec = await stopMacroRecorder(accountId);
+    const template = rec ? buildTemplateFromRecorder(rec) : null;
+    if (rec) {
+      appendLog(accountId, 'system', `[Dashboard] [${accountId}] Perekam Rotasi selesai (${rec.steps.length} step terekam).`);
+    }
+    return {
+      success: true,
+      accountId,
+      recorder: getRecorderSnapshot(accountId),
+      recorders: getAllRecordersRecord(),
+      template,
+    };
+  });
+
+  app.post('/api/recorder/clear', async (req: FastifyRequest) => {
+    const body = (req.body as any) || {};
+    const accountId = String(body.accountId || 'acc1').trim();
+    const rec = macroRecorders.get(accountId);
+    if (rec) {
+      rec.steps = [];
+      rec.currentTurn = 1;
+      rec.fullAutoActive = false;
+      rec.resultReached = false;
+      rec.chargeAttack = null;
+      rec.supporterPriority = [];
+      broadcastRecorderUpdate(accountId);
+    }
+    return { success: true, recorder: getRecorderSnapshot(accountId), recorders: getAllRecordersRecord() };
+  });
+
   app.post('/api/standby', async (req: FastifyRequest, reply: FastifyReply) => {
     const body = (req.body as any) || {};
     const accountId = String(body.accountId || 'acc1');
@@ -2388,6 +3044,7 @@ async function startDashboardServer(): Promise<void> {
         jobs: getAllJobsRecord(),
         schedules: getAllSchedulesRecord(),
         statsByAccount: getAllStatsRecord(),
+        recorders: getAllRecordersRecord(),
         logsByAccount: getAllLogsRecord(150),
       })}\n\n`
     );
@@ -2421,7 +3078,24 @@ async function startDashboardServer(): Promise<void> {
   console.log('  Tekan Ctrl+C untuk menutup server dashboard.');
   console.log('========================================================================');
 
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) {
+      process.exit(0);
+      return;
+    }
+    shuttingDown = true;
+    console.log('\n[Dashboard] Menutup server dashboard...');
+
+    // Hard failsafe so Ctrl+C NEVER hangs on Windows even if a socket stalls
+    const forceExitTimer = setTimeout(() => {
+      process.exit(0);
+    }, 1500);
+    if (typeof forceExitTimer.unref === 'function') forceExitTimer.unref();
+
+    for (const accId of Array.from(macroRecorders.keys())) {
+      await stopMacroRecorder(accId).catch(() => null);
+    }
     for (const accId of Array.from(new Set([...clickFlushTimers.keys(), ...clickBroadcastTimers.keys()]))) {
       flushClickStats(accId);
     }
@@ -2431,21 +3105,41 @@ async function startDashboardServer(): Promise<void> {
     for (const accId of Array.from(scheduleTickers.keys())) {
       clearSchedule(accId);
     }
+    for (const hub of Array.from(screencastHubs.values())) {
+      for (const client of Array.from(hub.clients)) {
+        try { client.raw.end(); } catch {}
+        try { client.raw.destroy(); } catch {}
+      }
+      hub.clients.clear();
+    }
     for (const p of Array.from(screencastHubs.keys())) {
       stopScreencastHub(p);
     }
     for (const p of Array.from(previewSessions.keys())) {
       closePreviewSession(p);
     }
+    for (const client of Array.from(sseClients)) {
+      try { client.raw.end(); } catch {}
+      try { client.raw.destroy(); } catch {}
+    }
+    sseClients.clear();
     for (const accId of Array.from(jobStates.keys())) {
       clearStopSignalFile(accId);
     }
     killAllActiveProcesses();
-    await app.close().catch(() => {});
+
+    try {
+      (app.server as any)?.closeAllConnections?.();
+    } catch {}
+    await Promise.race([
+      app.close().catch(() => {}),
+      new Promise(r => setTimeout(r, 800)),
+    ]);
     process.exit(0);
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  process.on('SIGBREAK', shutdown);
 }
 
 startDashboardServer().catch(err => {

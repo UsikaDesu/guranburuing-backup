@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="GBF Control Panel">
+  <rect width="128" height="128" rx="28" fill="#1d4ed8"/>
+  <rect x="20" y="22" width="88" height="84" rx="14" fill="#0f172a" fill-opacity="0.28" stroke="#e2e8f0" stroke-width="5"/>
+  <rect x="34" y="38" width="24" height="52" rx="6" fill="#f8fafc"/>
+  <rect x="66" y="38" width="28" height="22" rx="6" fill="#93c5fd"/>
+  <rect x="66" y="68" width="28" height="22" rx="6" fill="#f8fafc" fill-opacity="0.85"/>
+</svg>

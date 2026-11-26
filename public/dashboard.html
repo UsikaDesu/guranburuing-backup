@@ -3,67 +3,81 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#141923">
+  <link rel="manifest" href="/dashboard-manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/dashboard-icon.svg">
   <title>GBF Control Panel</title>
   <style>
     :root {
-      --bg-canvas: #f4f1ea;
+      --bg-canvas: #f1f4f9;
       --bg-surface: #ffffff;
-      --bg-subtle: #ebe6db;
-      --bg-log: #181a1f;
-      --text-primary: #1c1917;
-      --text-secondary: #4a4540;
-      --text-log: #e7e9ee;
-      --text-log-muted: #9ca3af;
-      --border-strong: #9c9488;
-      --border-subtle: #d6cfc2;
+      --bg-topbar: rgba(255, 255, 255, 0.88);
+      --bg-subtle: #f8fafc;
+      --bg-inset: #eef2f7;
+      --bg-log: #0f141d;
+      --text-primary: #0f172a;
+      --text-secondary: #475569;
+      --text-log: #e2e8f0;
+      --text-log-muted: #94a3b8;
+      --border-strong: #94a3b8;
+      --border-subtle: #e2e8f0;
+      --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px rgba(15, 23, 42, 0.03);
+      --shadow-float: 0 12px 32px rgba(15, 23, 42, 0.14);
       --accent: #1d4ed8;
       --accent-hover: #1e40af;
+      --accent-soft: #eff6ff;
       --accent-text: #ffffff;
       --danger: #b91c1c;
       --danger-hover: #991b1b;
       --danger-text: #ffffff;
       --success-bg: #dcfce7;
       --success-text: #14532d;
-      --success-border: #15803d;
+      --success-border: #16a34a;
       --warn-bg: #fef3c7;
       --warn-text: #78350f;
-      --warn-border: #b45309;
+      --warn-border: #d97706;
       --error-bg: #fee2e2;
       --error-text: #7f1d1d;
-      --error-border: #b91c1c;
-      --focus-ring: #1d4ed8;
-      --radius-sm: 6px;
-      --radius-md: 10px;
+      --error-border: #dc2626;
+      --focus-ring: #2563eb;
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --ease-fluid: cubic-bezier(0.2, 0, 0, 1);
       --font-sans: "Segoe UI", system-ui, -apple-system, sans-serif;
       --font-mono: Consolas, "Cascadia Mono", ui-monospace, monospace;
     }
 
     html[data-theme="dark"] {
-      --bg-canvas: #111318;
-      --bg-surface: #1b1f27;
-      --bg-subtle: #252b36;
-      --bg-log: #0d0f13;
-      --text-primary: #f3f4f6;
-      --text-secondary: #bcc3cf;
-      --text-log: #e7e9ee;
-      --text-log-muted: #9ca3af;
-      --border-strong: #6b7280;
-      --border-subtle: #333b4a;
+      --bg-canvas: #0b0e14;
+      --bg-surface: #141923;
+      --bg-topbar: rgba(20, 25, 35, 0.88);
+      --bg-subtle: #1a2130;
+      --bg-inset: #111620;
+      --bg-log: #090c11;
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-log: #e2e8f0;
+      --text-log-muted: #94a3b8;
+      --border-strong: #475569;
+      --border-subtle: #242e40;
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 8px 22px rgba(0, 0, 0, 0.22);
+      --shadow-float: 0 16px 40px rgba(0, 0, 0, 0.45);
       --accent: #2563eb;
       --accent-hover: #1d4ed8;
+      --accent-soft: #172554;
       --accent-text: #ffffff;
       --danger: #dc2626;
       --danger-hover: #b91c1c;
       --danger-text: #ffffff;
-      --success-bg: #14532d;
-      --success-text: #dcfce7;
-      --success-border: #4ade80;
+      --success-bg: #052e16;
+      --success-text: #bbf7d0;
+      --success-border: #22c55e;
       --warn-bg: #451a03;
-      --warn-text: #fef3c7;
+      --warn-text: #fde68a;
       --warn-border: #f59e0b;
       --error-bg: #450a0a;
-      --error-text: #fee2e2;
-      --error-border: #f87171;
+      --error-text: #fecaca;
+      --error-border: #ef4444;
       --focus-ring: #60a5fa;
     }
 
@@ -135,39 +149,44 @@
       top: 12px;
     }
 
-    /* Header & Navigation */
+    /* Header & Sticky Command Bar */
     .topbar {
-      background: var(--bg-surface);
+      position: sticky;
+      top: 0;
+      z-index: 60;
+      background: var(--bg-topbar);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
       border-bottom: 1px solid var(--border-subtle);
-      padding: 12px 20px;
+      padding: 10px 20px;
     }
 
     .topbar-inner {
-      max-width: 1440px;
+      max-width: 1480px;
       margin: 0 auto;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 10px 16px;
     }
 
     .brand {
       display: flex;
       align-items: baseline;
-      gap: 12px;
+      gap: 10px;
       flex-wrap: wrap;
     }
 
     .brand h1 {
       margin: 0;
-      font-size: clamp(1.125rem, 1.8vw, 1.35rem);
+      font-size: clamp(1.08rem, 1.6vw, 1.28rem);
       font-weight: 700;
-      letter-spacing: -0.01em;
+      letter-spacing: -0.02em;
     }
 
     .brand-sub {
-      font-size: 0.875rem;
+      font-size: 0.82rem;
       color: var(--text-secondary);
     }
 
@@ -178,31 +197,57 @@
       gap: 8px;
     }
 
-    .nav-link {
-      display: inline-flex;
-      align-items: center;
-      min-height: 44px;
-      padding: 0 12px;
-      border-radius: var(--radius-sm);
-      color: var(--text-primary);
-      text-decoration: none;
-      font-size: 0.9rem;
-      font-weight: 500;
-      border: 1px solid transparent;
-    }
-    .nav-link:hover {
-      background: var(--bg-subtle);
-      border-color: var(--border-subtle);
-    }
-    .nav-link:active {
-      transform: translateY(1px);
+    .btn-compact {
+      min-height: 38px;
+      padding: 6px 12px;
+      font-size: 0.84rem;
     }
 
-    /* Main Workspace Grid (3 responsive states) */
+    /* Always-Visible Multi-Account Switcher Strip */
+    .account-bar-wrap {
+      max-width: 1480px;
+      margin: 14px auto 0;
+      padding: 0 16px;
+    }
+
+    @media (min-width: 680px) {
+      .account-bar-wrap {
+        padding: 0 20px;
+      }
+    }
+
+    @media (min-width: 1080px) {
+      .account-bar-wrap {
+        padding: 0 24px;
+      }
+    }
+
+    .account-bar {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-card);
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .account-bar-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 8px;
+      flex: 1 1 520px;
+      min-width: 0;
+    }
+
+    /* Main Workspace Grid */
     .shell {
-      max-width: 1440px;
+      max-width: 1480px;
       margin: 0 auto;
-      padding: 16px;
+      padding: 14px 16px 24px;
       display: grid;
       grid-template-columns: minmax(0, 1fr);
       gap: 16px;
@@ -210,30 +255,77 @@
 
     @media (min-width: 680px) {
       .shell {
-        padding: 20px;
-        gap: 20px;
-      }
-      .controls-stack {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 16px;
-        align-items: start;
-      }
-      .controls-stack > .panel-runner {
-        grid-column: 1 / -1;
+        padding: 16px 20px 28px;
+        gap: 18px;
       }
     }
 
     @media (min-width: 1080px) {
       .shell {
-        padding: 24px;
-        grid-template-columns: minmax(380px, 460px) minmax(0, 1fr);
+        padding: 18px 24px 32px;
+        grid-template-columns: minmax(410px, 470px) minmax(0, 1fr);
         align-items: start;
+        gap: 20px;
       }
-      .controls-stack {
-        display: flex;
-        flex-direction: column;
-        gap: 18px;
+    }
+
+    .controls-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    /* Segmented Workspace Tab Bar */
+    .control-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 4px;
+      padding: 4px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+    }
+
+    .tab-btn {
+      min-height: 40px;
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 0.875rem;
+      font-weight: 600;
+      transition: background-color 150ms var(--ease-fluid), color 150ms var(--ease-fluid), border-color 150ms var(--ease-fluid);
+    }
+
+    .tab-btn:hover {
+      color: var(--text-primary);
+      background: var(--bg-subtle);
+    }
+
+    .tab-btn[aria-selected="true"] {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      border-color: var(--border-subtle);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+    }
+
+    .tab-pane {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .tab-pane:not(.hidden) {
+        animation: panelFadeIn 150ms var(--ease-fluid);
+      }
+      @keyframes panelFadeIn {
+        from { opacity: 0; transform: translateY(4px); }
+        to { opacity: 1; transform: translateY(0); }
       }
     }
 
@@ -241,6 +333,7 @@
       background: var(--bg-surface);
       border: 1px solid var(--border-subtle);
       border-radius: var(--radius-md);
+      box-shadow: var(--shadow-card);
       padding: 18px;
       min-width: 0;
     }
@@ -384,19 +477,29 @@
     select,
     textarea {
       width: 100%;
-      min-height: 44px;
-      padding: 10px 12px;
+      min-height: 42px;
+      padding: 8px 12px;
       border: 1px solid var(--border-strong);
       border-radius: var(--radius-sm);
       background: var(--bg-surface);
       color: var(--text-primary);
       font-family: var(--font-sans);
-      font-size: 0.9375rem;
+      font-size: 0.9rem;
+      transition: border-color 140ms var(--ease-fluid), box-shadow 140ms var(--ease-fluid), background-color 140ms var(--ease-fluid);
+    }
+
+    input[type="text"]:hover:not(:disabled),
+    input[type="number"]:hover:not(:disabled),
+    input[type="search"]:hover:not(:disabled),
+    input[type="datetime-local"]:hover:not(:disabled),
+    select:hover:not(:disabled),
+    textarea:hover:not(:disabled) {
+      border-color: var(--text-secondary);
     }
 
     input[type="range"] {
       width: 100%;
-      min-height: 44px;
+      min-height: 40px;
       accent-color: var(--accent);
     }
 
@@ -404,23 +507,29 @@
       display: flex;
       align-items: center;
       gap: 10px;
-      min-height: 44px;
-      padding: 6px 10px;
+      min-height: 42px;
+      padding: 8px 12px;
       border: 1px solid var(--border-subtle);
       border-radius: var(--radius-sm);
       background: var(--bg-subtle);
       margin-bottom: 10px;
+      transition: border-color 140ms var(--ease-fluid), background-color 140ms var(--ease-fluid);
+    }
+
+    .check-row:hover {
+      border-color: var(--border-strong);
     }
 
     .check-row input[type="checkbox"] {
-      width: 20px;
-      height: 20px;
+      width: 18px;
+      height: 18px;
       flex-shrink: 0;
       accent-color: var(--accent);
     }
 
     .check-row label {
       font-weight: 500;
+      font-size: 0.875rem;
       flex: 1;
     }
 
@@ -429,20 +538,21 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 8px;
-      min-height: 44px;
-      padding: 10px 16px;
+      gap: 6px;
+      min-height: 42px;
+      padding: 8px 14px;
       border-radius: var(--radius-sm);
       border: 1px solid var(--border-strong);
       background: var(--bg-surface);
       color: var(--text-primary);
       font-family: var(--font-sans);
-      font-size: 0.9375rem;
+      font-size: 0.875rem;
       font-weight: 600;
-      transition: background-color 120ms ease, border-color 120ms ease;
+      transition: background-color 140ms var(--ease-fluid), border-color 140ms var(--ease-fluid), transform 80ms var(--ease-fluid);
     }
     .btn:hover:not(:disabled) {
       background: var(--bg-subtle);
+      border-color: var(--text-secondary);
     }
     .btn:active:not(:disabled) {
       transform: translateY(1px);
@@ -471,10 +581,10 @@
     .btn-group {
       display: flex;
       flex-wrap: wrap;
-      gap: 10px;
+      gap: 8px;
     }
     .btn-group .btn-grow {
-      flex: 1 1 160px;
+      flex: 1 1 150px;
     }
 
     .template-meta {
@@ -482,43 +592,44 @@
       border-radius: var(--radius-sm);
       background: var(--bg-subtle);
       border: 1px solid var(--border-subtle);
-      font-size: 0.84rem;
+      font-size: 0.825rem;
       color: var(--text-secondary);
-      margin-bottom: 14px;
+      margin-bottom: 12px;
       word-break: break-word;
+      line-height: 1.45;
     }
 
     .template-meta strong {
       color: var(--text-primary);
     }
 
-    /* Accounts list */
+    /* Account Cards inside Top Bar Strip */
     .account-item {
       display: flex;
       align-items: center;
       justify-content: space-between;
       flex-wrap: wrap;
       gap: 8px;
-      padding: 10px 12px;
+      padding: 8px 12px;
       border: 1px solid var(--border-subtle);
       border-radius: var(--radius-sm);
-      margin-bottom: 8px;
+      margin-bottom: 0;
       cursor: pointer;
       width: 100%;
       text-align: left;
-      background: transparent;
+      background: var(--bg-subtle);
       color: inherit;
       font: inherit;
-      transition: border-color 120ms ease, background-color 120ms ease;
+      transition: border-color 140ms var(--ease-fluid), background-color 140ms var(--ease-fluid), box-shadow 140ms var(--ease-fluid);
     }
 
     .account-item:hover {
-      background: var(--bg-subtle);
+      background: var(--bg-inset);
       border-color: var(--border-strong);
     }
 
     .account-item.selected {
-      background: var(--bg-subtle);
+      background: var(--accent-soft);
       border-color: var(--accent);
       box-shadow: inset 3px 0 0 var(--accent);
     }
@@ -865,11 +976,12 @@
     .modal-dialog {
       background: var(--bg-surface);
       color: var(--text-primary);
-      border: 1px solid var(--border-strong);
+      border: 1px solid var(--border-subtle);
       border-radius: var(--radius-md);
+      box-shadow: var(--shadow-float);
       width: 100%;
-      max-width: 760px;
-      max-height: 90vh;
+      max-width: 860px;
+      max-height: 92vh;
       display: flex;
       flex-direction: column;
       overflow: hidden;
@@ -879,6 +991,8 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
       padding: 14px 18px;
       border-bottom: 1px solid var(--border-subtle);
     }
@@ -886,6 +1000,33 @@
     .modal-head h2 {
       margin: 0;
       font-size: 1.05rem;
+    }
+
+    .modal-tabs {
+      display: inline-flex;
+      gap: 4px;
+      padding: 3px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+    }
+
+    .modal-tab-btn {
+      min-height: 36px;
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 0.84rem;
+      font-weight: 600;
+    }
+
+    .modal-tab-btn[aria-selected="true"] {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      border-color: var(--border-subtle);
     }
 
     .modal-body {
@@ -899,7 +1040,7 @@
     .modal-body textarea {
       font-family: var(--font-mono);
       font-size: 0.84rem;
-      min-height: 300px;
+      min-height: 320px;
       resize: vertical;
     }
 
@@ -907,14 +1048,230 @@
       padding: 12px 18px;
       border-top: 1px solid var(--border-subtle);
       display: flex;
-      justify-content: flex-end;
+      justify-content: space-between;
+      align-items: center;
       flex-wrap: wrap;
       gap: 10px;
     }
 
+    /* Visual Preset Editor */
+    .ve-section {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 12px;
+    }
+
+    .ve-section-title {
+      font-size: 0.85rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      margin: 0 0 10px;
+    }
+
+    .ve-steps-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .ve-step-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .ve-step-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .ve-step-num {
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text-secondary);
+      min-width: 52px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .ve-step-actions {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+
+    .ve-mini-btn {
+      min-height: 32px;
+      padding: 4px 9px;
+      font-size: 0.78rem;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-weight: 600;
+    }
+
+    .ve-mini-btn:hover:not(:disabled) {
+      background: var(--bg-subtle);
+    }
+
+    .ve-mini-btn.danger {
+      color: var(--error-text);
+      border-color: var(--error-border);
+      background: var(--error-bg);
+    }
+
+    .ve-step-fields {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      gap: 8px;
+      align-items: end;
+    }
+
+    .ve-step-fields label {
+      font-size: 0.76rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .ve-step-fields input,
+    .ve-step-fields select {
+      min-height: 36px;
+      padding: 6px 8px;
+      font-size: 0.84rem;
+    }
+
+    .ve-quick-add {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border-subtle);
+    }
+
+    /* Live Macro Recorder Panel */
+    .recorder-card {
+      border-color: var(--warn-border);
+      background: var(--bg-surface);
+    }
+
+    .recorder-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 0.8rem;
+      color: var(--text-secondary);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      margin-bottom: 10px;
+      word-break: break-all;
+    }
+
+    .recorder-timeline {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 220px;
+      overflow-y: auto;
+      margin-bottom: 12px;
+      padding: 8px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+    }
+
+    .recorder-turn-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .recorder-turn-badge {
+      font-size: 0.74rem;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--text-primary);
+      border: 1px solid var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .recorder-step-pill {
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      border: 1px solid var(--border-subtle);
+    }
+
+    /* Toast Notification Stack */
+    .toast-stack {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      z-index: 950;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: min(360px, calc(100vw - 32px));
+      pointer-events: none;
+    }
+
+    .toast {
+      pointer-events: auto;
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      box-shadow: var(--shadow-float);
+      padding: 10px 14px;
+      font-size: 0.85rem;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .toast.success {
+      background: var(--success-bg);
+      color: var(--success-text);
+      border-color: var(--success-border);
+    }
+
+    .toast.warn {
+      background: var(--warn-bg);
+      color: var(--warn-text);
+      border-color: var(--warn-border);
+    }
+
+    .toast.error {
+      background: var(--error-bg);
+      color: var(--error-text);
+      border-color: var(--error-border);
+    }
+
+    .toast-title {
+      font-weight: 700;
+      font-size: 0.86rem;
+    }
+
     footer {
-      max-width: 1440px;
-      margin: 8px auto 24px;
+      max-width: 1480px;
+      margin: 4px auto 24px;
       padding: 0 24px;
       font-size: 0.8125rem;
       color: var(--text-secondary);
@@ -932,21 +1289,60 @@
     <div class="topbar-inner">
       <div class="brand">
         <h1>GBF Control Panel</h1>
-        <span class="brand-sub">Panel kontrol lokal Granblue Fantasy</span>
+        <span class="brand-sub">Multi-akun lokal, Live Preview, dan statistik</span>
       </div>
-      <nav class="topbar-nav" aria-label="Navigasi panel">
-        <a class="nav-link" href="#runner-section">Workflow</a>
-        <a class="nav-link" href="#settings-section">Kecepatan</a>
-        <a class="nav-link" href="#preview-section">Preview</a>
-        <a class="nav-link" href="#monitor-section">Log Live</a>
-        <button type="button" class="btn" id="btn-theme-toggle" aria-pressed="false">Mode Gelap</button>
+      <nav class="topbar-nav" aria-label="Pengaturan cepat dashboard">
+        <button type="button" class="btn btn-compact" id="btn-sound-toggle" aria-pressed="true">Suara: ON</button>
+        <button type="button" class="btn btn-compact" id="btn-notif-toggle" aria-pressed="false">Notif Desktop: OFF</button>
+        <button type="button" class="btn btn-compact" id="btn-test-sound">Tes Suara</button>
+        <button type="button" class="btn btn-compact" id="btn-theme-toggle" aria-pressed="false">Mode Gelap</button>
       </nav>
     </div>
   </header>
 
+  <!-- Always-Visible Multi-Account Status Strip -->
+  <section class="account-bar-wrap" aria-label="Pilih dan pantau status semua akun">
+    <div class="account-bar">
+      <div id="accounts-list" class="account-bar-list">
+        <p class="panel-desc" style="margin: 0;">Memuat status akun...</p>
+      </div>
+      <button type="button" class="btn btn-compact" id="btn-refresh-state">Muat Ulang</button>
+    </div>
+  </section>
+
   <main id="main-content" class="shell">
-    <!-- Left Column: Operational Controls -->
+    <!-- Left Column: Fluid Tabbed Control Workspace -->
     <div class="controls-stack">
+      <div class="control-tabs" role="tablist" aria-label="Bagian kontrol akun">
+        <button type="button" class="tab-btn" id="tab-btn-workflow" role="tab" aria-selected="true" aria-controls="tab-panel-workflow" data-tab="workflow">Workflow</button>
+        <button type="button" class="tab-btn" id="tab-btn-settings" role="tab" aria-selected="false" aria-controls="tab-panel-settings" data-tab="settings" tabindex="-1">Kecepatan</button>
+        <button type="button" class="tab-btn" id="tab-btn-stats" role="tab" aria-selected="false" aria-controls="tab-panel-stats" data-tab="stats" tabindex="-1">Statistik &amp; Peta</button>
+      </div>
+
+      <!-- Tab 1: Workflow Runner + Live Recorder + Quick Actions -->
+      <div id="tab-panel-workflow" class="tab-pane" role="tabpanel" aria-labelledby="tab-btn-workflow">
+      <!-- Live Turn-by-Turn Macro Recorder Card (visible when recording) -->
+      <section id="recorder-card" class="panel recorder-card hidden" aria-labelledby="recorder-heading">
+        <div class="panel-header">
+          <h2 id="recorder-heading">Rekam Rotasi (Macro)</h2>
+          <span class="status-tag error" id="recorder-status-tag">Merekam...</span>
+        </div>
+        <p class="panel-desc" style="margin-bottom: 10px;">
+          Mainkan 1 battle secara manual di jendela Chrome bot (atau lewat Live Preview). Setiap klik Skill, Summon, Attack, F5 Reload, Guard, Full Auto, dan Result otomatis dicatat per turn.
+        </p>
+        <div class="recorder-meta" id="recorder-meta">
+          <div>URL Quest: belum terdeteksi (buka halaman Supporter dulu agar tersimpan otomatis)</div>
+        </div>
+        <div id="recorder-timeline" class="recorder-timeline" aria-live="polite">
+          <span class="field-hint">Menunggu aksi pertama di Chrome...</span>
+        </div>
+        <div class="btn-group">
+          <button type="button" class="btn btn-primary btn-grow" id="btn-recorder-finish">Selesai &amp; Buka Editor</button>
+          <button type="button" class="btn" id="btn-recorder-clear">Ulangi</button>
+          <button type="button" class="btn btn-danger" id="btn-recorder-cancel">Batal</button>
+        </div>
+      </section>
+
       <!-- Workflow Runner -->
       <section id="runner-section" class="panel panel-runner" aria-labelledby="runner-heading">
         <div class="panel-header">
@@ -1040,14 +1436,32 @@
             <button type="submit" class="btn btn-primary btn-grow" id="btn-start">Jalankan Workflow</button>
             <button type="button" class="btn btn-primary btn-grow hidden" id="btn-save-schedule">Simpan Jadwal</button>
             <button type="button" class="btn btn-danger" id="btn-stop" disabled>Hentikan Bot</button>
-            <button type="button" class="btn" id="btn-edit-template">Edit JSON</button>
+            <button type="button" class="btn" id="btn-edit-template">Edit Preset</button>
+            <button type="button" class="btn" id="btn-new-template">Buat Baru</button>
+            <button type="button" class="btn" id="btn-record-macro">Rekam Rotasi</button>
           </div>
         </form>
 
         <div id="runner-notice" class="notice hidden" role="status" aria-live="polite"></div>
       </section>
 
-      <!-- Speed & Animation Speedup Settings -->
+      <!-- Quick Actions (inside Workflow tab) -->
+      <section class="panel" aria-labelledby="accounts-heading">
+        <div class="panel-header">
+          <h2 id="accounts-heading">Aksi Cepat Akun Aktif</h2>
+        </div>
+
+        <div class="quick-grid">
+          <button type="button" class="btn" id="btn-run-daily">Jalankan Daily Pro Skip</button>
+          <button type="button" class="btn" id="btn-run-daily-host">Jalankan Daily Host</button>
+          <button type="button" class="btn" id="btn-standby">Standby Chrome (0% CPU)</button>
+          <button type="button" class="btn btn-danger" id="btn-close-chrome">Tutup Chrome Bot (Bebaskan RAM)</button>
+        </div>
+      </section>
+      </div>
+
+      <!-- Tab 2: Speed & Animation Speedup Settings -->
+      <div id="tab-panel-settings" class="tab-pane hidden" role="tabpanel" aria-labelledby="tab-btn-settings">
       <section id="settings-section" class="panel" aria-labelledby="settings-heading">
         <div class="panel-header">
           <h2 id="settings-heading">Kecepatan dan Animasi (.env)</h2>
@@ -1112,27 +1526,10 @@
 
         <div id="settings-notice" class="notice hidden" role="status" aria-live="polite"></div>
       </section>
+      </div>
 
-      <!-- Accounts & Quick Actions -->
-      <section class="panel" aria-labelledby="accounts-heading">
-        <div class="panel-header">
-          <h2 id="accounts-heading">Status Akun dan Aksi Cepat</h2>
-          <button type="button" class="btn" id="btn-refresh-state">Muat Ulang</button>
-        </div>
-
-        <div id="accounts-list">
-          <p class="panel-desc">Memuat status akun...</p>
-        </div>
-
-        <div class="quick-grid" style="margin-top: 12px;">
-          <button type="button" class="btn" id="btn-run-daily">Jalankan Daily Pro Skip</button>
-          <button type="button" class="btn" id="btn-run-daily-host">Jalankan Daily Host</button>
-          <button type="button" class="btn" id="btn-standby">Standby Chrome (0% CPU)</button>
-          <button type="button" class="btn btn-danger" id="btn-close-chrome">Tutup Chrome Bot (Bebaskan RAM)</button>
-        </div>
-      </section>
-
-      <!-- Per-Account Lifetime & CAPTCHA Statistics -->
+      <!-- Tab 3: Per-Account Lifetime, CAPTCHA Statistics & Mouse Click Heatmap -->
+      <div id="tab-panel-stats" class="tab-pane hidden" role="tabpanel" aria-labelledby="tab-btn-stats">
       <section id="stats-section" class="panel" aria-labelledby="stats-heading">
         <div class="panel-header">
           <h2 id="stats-heading">Statistik Akun</h2>
@@ -1231,6 +1628,7 @@
           </div>
         </div>
       </section>
+      </div>
     </div>
 
     <!-- Right Column: Live Preview, Monitor & Log Output -->
@@ -1350,31 +1748,128 @@
     <span id="footer-template-count">Template: memuat...</span>
   </footer>
 
-  <!-- Accessible Template JSON Editor Modal -->
+  <!-- Accessible Dual-Mode Preset Editor Modal (Visual + JSON) -->
   <div id="template-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
     <div class="modal-dialog">
       <div class="modal-head">
-        <h2 id="modal-title">Edit Template JSON</h2>
-        <button type="button" class="btn" id="btn-close-modal" aria-label="Tutup editor template">Tutup</button>
-      </div>
-      <div class="modal-body">
-        <div class="field">
-          <label for="modal-template-id">Nama File Template (tanpa .json)</label>
-          <input type="text" id="modal-template-id" placeholder="contoh: gw-nm90-smart">
-          <span class="field-hint">Ubah nama ini jika ingin menyimpan sebagai template baru tanpa menimpa yang lama.</span>
+        <h2 id="modal-title">Editor Preset Workflow</h2>
+        <div class="modal-tabs" role="tablist" aria-label="Mode editor preset">
+          <button type="button" class="modal-tab-btn" id="btn-modal-tab-visual" role="tab" aria-selected="true">Editor Visual</button>
+          <button type="button" class="modal-tab-btn" id="btn-modal-tab-json" role="tab" aria-selected="false">Mode JSON</button>
         </div>
-        <div class="field">
+        <button type="button" class="btn btn-compact" id="btn-close-modal" aria-label="Tutup editor preset">Tutup</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="field" style="margin-bottom: 0;">
+          <label for="modal-template-id">Nama File Preset (tanpa .json)</label>
+          <input type="text" id="modal-template-id" placeholder="contoh: gw-nm150-custom">
+          <span class="field-hint">Hanya huruf kecil, angka, tanda hubung (-), atau garis bawah (_). Ubah nama ini untuk menyimpan sebagai salinan baru.</span>
+        </div>
+
+        <!-- Visual Mode Pane -->
+        <div id="modal-visual-pane" style="display: flex; flex-direction: column; gap: 12px;">
+          <div class="ve-section">
+            <h3 class="ve-section-title">Pengaturan Dasar Preset</h3>
+            <div class="field-row">
+              <div class="field">
+                <label for="ve-name">Nama Tampilan</label>
+                <input type="text" id="ve-name" placeholder="Contoh: GW NM150 - Dark 2T">
+              </div>
+              <div class="field">
+                <label for="ve-account-owner">Pemilik Preset</label>
+                <select id="ve-account-owner">
+                  <option value="">Semua Akun (Umum)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="ve-quest-url">URL Quest / Supporter</label>
+              <input type="text" id="ve-quest-url" placeholder="https://game.granbluefantasy.jp/#quest/supporter/...">
+            </div>
+
+            <div class="field">
+              <label for="ve-desc">Deskripsi Singkat (Opsional)</label>
+              <input type="text" id="ve-desc" placeholder="Catatan rotasi skill/summon agar mudah diingat">
+            </div>
+
+            <div class="field-row">
+              <div class="field">
+                <label for="ve-speed">Speed Profile</label>
+                <select id="ve-speed">
+                  <option value="stealth">stealth</option>
+                  <option value="fast" selected>fast</option>
+                  <option value="turbo">turbo</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="ve-ougi">Charge Attack (Ougi)</label>
+                <select id="ve-ougi">
+                  <option value="">Default (biarkan)</option>
+                  <option value="on">ON (Auto Ougi)</option>
+                  <option value="off">OFF (Hold Ougi)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="ve-supporters">Prioritas Supporter (pisahkan koma)</label>
+                <input type="text" id="ve-supporters" placeholder="Kosong = bebas, misal: Hades, Bahamut">
+              </div>
+            </div>
+
+            <div class="field-row" style="margin-bottom: 0;">
+              <div class="check-row" style="margin-bottom: 0;">
+                <input type="checkbox" id="ve-auto-elixir" checked>
+                <label for="ve-auto-elixir">Auto Half-Elixir (AP)</label>
+              </div>
+              <div class="check-row" style="margin-bottom: 0;">
+                <input type="checkbox" id="ve-auto-berry">
+                <label for="ve-auto-berry">Auto Soul Berry (EP)</label>
+              </div>
+            </div>
+          </div>
+
+          <div class="ve-section">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px;">
+              <h3 class="ve-section-title" style="margin: 0;">Urutan Aksi / Rotasi Per-Turn (<span id="ve-step-count">0</span> step)</h3>
+            </div>
+            <div id="ve-steps-list" class="ve-steps-list"></div>
+            <div class="ve-quick-add" aria-label="Tambah step cepat">
+              <button type="button" class="ve-mini-btn" data-add-step="skill">+ Skill</button>
+              <button type="button" class="ve-mini-btn" data-add-step="summon">+ Summon</button>
+              <button type="button" class="ve-mini-btn" data-add-step="quick_call">+ Quick Call</button>
+              <button type="button" class="ve-mini-btn" data-add-step="attack">+ Attack</button>
+              <button type="button" class="ve-mini-btn" data-add-step="reload">+ Reload F5</button>
+              <button type="button" class="ve-mini-btn" data-add-step="auto">+ Full Auto Refresh</button>
+              <button type="button" class="ve-mini-btn" data-add-step="smart_full_auto">+ Smart Full Auto</button>
+              <button type="button" class="ve-mini-btn" data-add-step="guard">+ Guard</button>
+              <button type="button" class="ve-mini-btn" data-add-step="heal">+ Potion</button>
+              <button type="button" class="ve-mini-btn" data-add-step="confirm_result">+ Confirm Result</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Raw JSON Mode Pane -->
+        <div id="modal-json-pane" class="field hidden" style="margin-bottom: 0;">
           <label for="modal-template-json">Isi JSON Template</label>
           <textarea id="modal-template-json" spellcheck="false"></textarea>
         </div>
+
         <div id="modal-notice" class="notice hidden" role="alert"></div>
       </div>
+
       <div class="modal-foot">
-        <button type="button" class="btn" id="btn-format-json">Rapikan JSON</button>
-        <button type="button" class="btn btn-primary" id="btn-save-template">Validasi dan Simpan</button>
+        <span class="field-hint" id="modal-sync-hint">Perubahan di Editor Visual otomatis disinkronkan ke JSON saat disimpan.</span>
+        <div class="btn-group">
+          <button type="button" class="btn btn-compact hidden" id="btn-format-json">Rapikan JSON</button>
+          <button type="button" class="btn btn-primary" id="btn-save-template">Validasi dan Simpan</button>
+        </div>
       </div>
     </div>
   </div>
+
+  <!-- Non-blocking Toast Notification Stack -->
+  <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
 
   <script>
     (function () {
@@ -1391,9 +1886,19 @@
         settings: null,
         settingsByAccount: {},
         statsByAccount: {},
+        recordersByAccount: {},
         settingsDirty: false,
         autoScroll: true,
         logMode: localStorage.getItem('gbf_log_mode') === 'simple' ? 'simple' : 'debug',
+        soundEnabled: localStorage.getItem('gbf_sound_alerts') !== 'false',
+        desktopNotifEnabled: localStorage.getItem('gbf_desktop_notifs') === 'true',
+        prevRunningByAccount: {},
+        lastCaptchaAlertAt: {},
+        lastGoldBarAlertAt: 0,
+        activeLeftTab: localStorage.getItem('gbf_active_left_tab') || 'workflow',
+        modalMode: 'visual',
+        modalBaseTemplate: {},
+        veSteps: [],
         lastFocusBeforeModal: null,
         logsCount: 0,
       };
@@ -1412,6 +1917,16 @@
 
       // DOM refs
       const elThemeBtn = document.getElementById('btn-theme-toggle');
+      const elSoundToggleBtn = document.getElementById('btn-sound-toggle');
+      const elNotifToggleBtn = document.getElementById('btn-notif-toggle');
+      const elTestSoundBtn = document.getElementById('btn-test-sound');
+      const elToastStack = document.getElementById('toast-stack');
+      const leftTabButtons = Array.from(document.querySelectorAll('.control-tabs [role="tab"]'));
+      const leftTabPanels = {
+        workflow: document.getElementById('tab-panel-workflow'),
+        settings: document.getElementById('tab-panel-settings'),
+        stats: document.getElementById('tab-panel-stats'),
+      };
       const elAccountSelect = document.getElementById('account-select');
       const elStopModeSelect = document.getElementById('stop-mode-select');
       const elFieldRunsWrap = document.getElementById('field-runs-wrap');
@@ -1435,6 +1950,16 @@
       const elStartBtn = document.getElementById('btn-start');
       const elStopBtn = document.getElementById('btn-stop');
       const elEditTemplateBtn = document.getElementById('btn-edit-template');
+      const elNewTemplateBtn = document.getElementById('btn-new-template');
+      const elRecordMacroBtn = document.getElementById('btn-record-macro');
+      const elRecorderCard = document.getElementById('recorder-card');
+      const elRecorderHeading = document.getElementById('recorder-heading');
+      const elRecorderStatusTag = document.getElementById('recorder-status-tag');
+      const elRecorderMeta = document.getElementById('recorder-meta');
+      const elRecorderTimeline = document.getElementById('recorder-timeline');
+      const elRecorderFinishBtn = document.getElementById('btn-recorder-finish');
+      const elRecorderClearBtn = document.getElementById('btn-recorder-clear');
+      const elRecorderCancelBtn = document.getElementById('btn-recorder-cancel');
       const elRunnerNotice = document.getElementById('runner-notice');
       const elJobStatusPill = document.getElementById('job-status-pill');
 
@@ -1508,12 +2033,212 @@
       const elPreviewNotice = document.getElementById('preview-notice');
 
       const elModal = document.getElementById('template-modal');
+      const elModalTitle = document.getElementById('modal-title');
       const elModalId = document.getElementById('modal-template-id');
       const elModalJson = document.getElementById('modal-template-json');
       const elModalNotice = document.getElementById('modal-notice');
       const elCloseModalBtn = document.getElementById('btn-close-modal');
       const elFormatJsonBtn = document.getElementById('btn-format-json');
       const elSaveTemplateBtn = document.getElementById('btn-save-template');
+      const elModalTabVisual = document.getElementById('btn-modal-tab-visual');
+      const elModalTabJson = document.getElementById('btn-modal-tab-json');
+      const elModalVisualPane = document.getElementById('modal-visual-pane');
+      const elModalJsonPane = document.getElementById('modal-json-pane');
+      const elModalSyncHint = document.getElementById('modal-sync-hint');
+      const elVeName = document.getElementById('ve-name');
+      const elVeAccountOwner = document.getElementById('ve-account-owner');
+      const elVeQuestUrl = document.getElementById('ve-quest-url');
+      const elVeDesc = document.getElementById('ve-desc');
+      const elVeSpeed = document.getElementById('ve-speed');
+      const elVeOugi = document.getElementById('ve-ougi');
+      const elVeSupporters = document.getElementById('ve-supporters');
+      const elVeAutoElixir = document.getElementById('ve-auto-elixir');
+      const elVeAutoBerry = document.getElementById('ve-auto-berry');
+      const elVeStepsList = document.getElementById('ve-steps-list');
+      const elVeStepCount = document.getElementById('ve-step-count');
+
+      // Toast Notification Stack
+      function showToast(type, title, body, durationMs) {
+        if (!elToastStack) return;
+        const item = document.createElement('div');
+        item.className = 'toast ' + (type || '');
+        const tEl = document.createElement('div');
+        tEl.className = 'toast-title';
+        tEl.textContent = title;
+        item.appendChild(tEl);
+        if (body) {
+          const bEl = document.createElement('div');
+          bEl.textContent = body;
+          item.appendChild(bEl);
+        }
+        elToastStack.appendChild(item);
+        while (elToastStack.children.length > 4) {
+          elToastStack.removeChild(elToastStack.firstChild);
+        }
+        setTimeout(() => {
+          if (item.parentNode) item.parentNode.removeChild(item);
+        }, durationMs || 4500);
+      }
+
+      // WebAudio Synthesizer (zero external audio files, works offline)
+      let sharedAudioCtx = null;
+      function getAudioContext() {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return null;
+        if (!sharedAudioCtx) sharedAudioCtx = new Ctx();
+        if (sharedAudioCtx.state === 'suspended') {
+          sharedAudioCtx.resume().catch(() => null);
+        }
+        return sharedAudioCtx;
+      }
+
+      function playAlertSound(kind, forcePlay) {
+        if (!forcePlay && !state.soundEnabled) return;
+        try {
+          const ctx = getAudioContext();
+          if (!ctx) return;
+          const now = ctx.currentTime;
+          const playTone = (freq, startOffset, dur, gainVal, type) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = type || 'sine';
+            osc.frequency.setValueAtTime(freq, now + startOffset);
+            gain.gain.setValueAtTime(0.0001, now + startOffset);
+            gain.gain.exponentialRampToValueAtTime(gainVal, now + startOffset + 0.015);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + dur);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now + startOffset);
+            osc.stop(now + startOffset + dur + 0.02);
+          };
+
+          if (kind === 'captcha') {
+            playTone(880, 0.00, 0.16, 0.16, 'triangle');
+            playTone(660, 0.18, 0.16, 0.16, 'triangle');
+            playTone(880, 0.38, 0.22, 0.18, 'triangle');
+            playTone(1046.5, 0.62, 0.26, 0.18, 'triangle');
+          } else if (kind === 'goldbar') {
+            playTone(523.25, 0.00, 0.14, 0.14, 'sine');
+            playTone(659.25, 0.12, 0.14, 0.14, 'sine');
+            playTone(783.99, 0.24, 0.16, 0.15, 'sine');
+            playTone(1046.5, 0.38, 0.32, 0.18, 'sine');
+          } else if (kind === 'done') {
+            playTone(587.33, 0.00, 0.14, 0.11, 'sine');
+            playTone(880.0, 0.14, 0.24, 0.12, 'sine');
+          } else {
+            playTone(740, 0.00, 0.12, 0.10, 'sine');
+          }
+        } catch {}
+      }
+
+      function sendDesktopNotification(title, body, tag) {
+        if (!state.desktopNotifEnabled) return;
+        if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+        try {
+          new Notification(title, { body: body || '', tag: tag || undefined });
+        } catch {}
+      }
+
+      function updateAlertButtonsUi() {
+        if (elSoundToggleBtn) {
+          elSoundToggleBtn.textContent = state.soundEnabled ? 'Suara: ON' : 'Suara: OFF';
+          elSoundToggleBtn.setAttribute('aria-pressed', String(state.soundEnabled));
+          elSoundToggleBtn.className = state.soundEnabled ? 'btn btn-compact btn-primary' : 'btn btn-compact';
+        }
+        if (elNotifToggleBtn) {
+          const supported = typeof Notification !== 'undefined';
+          const active = supported && state.desktopNotifEnabled && Notification.permission === 'granted';
+          elNotifToggleBtn.textContent = active ? 'Notif Desktop: ON' : 'Notif Desktop: OFF';
+          elNotifToggleBtn.setAttribute('aria-pressed', String(active));
+          elNotifToggleBtn.className = active ? 'btn btn-compact btn-primary' : 'btn btn-compact';
+        }
+      }
+      updateAlertButtonsUi();
+
+      if (elSoundToggleBtn) {
+        elSoundToggleBtn.addEventListener('click', () => {
+          state.soundEnabled = !state.soundEnabled;
+          localStorage.setItem('gbf_sound_alerts', String(state.soundEnabled));
+          updateAlertButtonsUi();
+          if (state.soundEnabled) {
+            playAlertSound('ping', true);
+            showToast('success', 'Notifikasi Suara Aktif', 'Alarm bunyi aktif untuk CAPTCHA, Gold Bar, dan sesi selesai.');
+          } else {
+            showToast('warn', 'Notifikasi Suara Dimatikan', 'Dashboard dalam mode senyap (mute).');
+          }
+        });
+      }
+
+      if (elTestSoundBtn) {
+        elTestSoundBtn.addEventListener('click', () => {
+          playAlertSound('captcha', true);
+          showToast('warn', 'Tes Alarm Suara', 'Ini adalah bunyi peringatan saat CAPTCHA muncul.');
+        });
+      }
+
+      if (elNotifToggleBtn) {
+        elNotifToggleBtn.addEventListener('click', async () => {
+          if (typeof Notification === 'undefined') {
+            showToast('error', 'Tidak Didukung', 'Browser ini tidak mendukung Notifikasi Desktop.');
+            return;
+          }
+          if (state.desktopNotifEnabled && Notification.permission === 'granted') {
+            state.desktopNotifEnabled = false;
+            localStorage.setItem('gbf_desktop_notifs', 'false');
+            updateAlertButtonsUi();
+            showToast('warn', 'Notif Desktop Dimatikan', 'Popup notifikasi browser dinonaktifkan.');
+            return;
+          }
+          if (Notification.permission === 'denied') {
+            showToast('error', 'Izin Diblokir Browser', 'Izinkan notifikasi untuk localhost:3030 di pengaturan browser terlebih dahulu.');
+            return;
+          }
+          const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+          if (perm === 'granted') {
+            state.desktopNotifEnabled = true;
+            localStorage.setItem('gbf_desktop_notifs', 'true');
+            updateAlertButtonsUi();
+            showToast('success', 'Notif Desktop Aktif', 'Kamu akan mendapat popup Windows/browser saat CAPTCHA atau sesi selesai.');
+            sendDesktopNotification('GBF Control Panel', 'Notifikasi desktop aktif untuk memantau CAPTCHA dan selesai run.', 'gbf-test');
+          } else {
+            state.desktopNotifEnabled = false;
+            localStorage.setItem('gbf_desktop_notifs', 'false');
+            updateAlertButtonsUi();
+            showToast('warn', 'Izin Notifikasi Ditolak', 'Notifikasi desktop tidak diaktifkan.');
+          }
+        });
+      }
+
+      // Fluid Segmented Left Tab Switcher (Mouse + Keyboard ArrowLeft/ArrowRight)
+      function activateLeftTab(tabKey, focusTab) {
+        const valid = ['workflow', 'settings', 'stats'].includes(tabKey) ? tabKey : 'workflow';
+        state.activeLeftTab = valid;
+        localStorage.setItem('gbf_active_left_tab', valid);
+        for (const btn of leftTabButtons) {
+          const isMatch = btn.getAttribute('data-tab') === valid;
+          btn.setAttribute('aria-selected', String(isMatch));
+          btn.setAttribute('tabindex', isMatch ? '0' : '-1');
+          if (isMatch && focusTab) btn.focus();
+        }
+        for (const [key, panel] of Object.entries(leftTabPanels)) {
+          if (panel) panel.classList.toggle('hidden', key !== valid);
+        }
+        if (valid === 'stats') {
+          renderAccountStats();
+        }
+      }
+
+      leftTabButtons.forEach((btn, idx) => {
+        btn.addEventListener('click', () => activateLeftTab(btn.getAttribute('data-tab'), false));
+        btn.addEventListener('keydown', ev => {
+          if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
+            ev.preventDefault();
+            const delta = ev.key === 'ArrowRight' ? 1 : -1;
+            const nextBtn = leftTabButtons[(idx + delta + leftTabButtons.length) % leftTabButtons.length];
+            activateLeftTab(nextBtn.getAttribute('data-tab'), true);
+          }
+        });
+      });
 
       // Theme management (both light & dark verified)
       function applyTheme(theme) {
@@ -1573,6 +2298,7 @@
         elTemplateSearch.disabled = running;
         elTemplateSelect.disabled = running;
         elEditTemplateBtn.disabled = running || !elTemplateSelect.value;
+        if (elRecordMacroBtn) elRecordMacroBtn.disabled = running;
         elStartBtn.disabled = running;
         elSaveScheduleBtn.disabled = running;
         elRunDailyBtn.disabled = running;
@@ -1772,6 +2498,44 @@
         const captchaAccounts = Object.values(state.jobs)
           .filter(j => j && j.captchaDetected)
           .map(j => j.accountId);
+        const nowMs = Date.now();
+        for (const j of Object.values(state.jobs)) {
+          if (!j || !j.accountId) continue;
+          const accLabel = getAccountDisplayName(j.accountId);
+          // Alert once per new CAPTCHA event (45s dedupe per account)
+          if (j.captchaDetected) {
+            const lastAlert = state.lastCaptchaAlertAt[j.accountId] || 0;
+            if (nowMs - lastAlert > 45000) {
+              state.lastCaptchaAlertAt[j.accountId] = nowMs;
+              playAlertSound('captcha', false);
+              sendDesktopNotification(
+                'PERHATIAN: CAPTCHA Terdeteksi!',
+                'Akun ' + accLabel + ' (' + j.accountId + ') membutuhkan verifikasi manual.',
+                'gbf-captcha-' + j.accountId
+              );
+              showToast('error', 'CAPTCHA Terdeteksi: ' + accLabel, 'Pilih akun tersebut lalu selesaikan di Live Preview atau Chrome.', 7000);
+            }
+          }
+          // Alert when an account transitions from running -> finished
+          const prevRunning = state.prevRunningByAccount[j.accountId];
+          if (prevRunning === true && !j.running && !j.captchaDetected) {
+            playAlertSound('done', false);
+            const cleanExit = j.exitCode === 0;
+            sendDesktopNotification(
+              cleanExit ? 'Workflow Selesai (' + accLabel + ')' : 'Workflow Berhenti (' + accLabel + ')',
+              (j.templateId || 'Workflow') + ' selesai (' + (j.completedRuns || 0) + ' run).',
+              'gbf-done-' + j.accountId
+            );
+            showToast(
+              cleanExit ? 'success' : 'warn',
+              cleanExit ? 'Selesai: ' + accLabel : 'Berhenti: ' + accLabel,
+              (j.templateId || 'Workflow') + ' (' + (j.completedRuns || 0) + ' run selesai).',
+              5000
+            );
+          }
+          state.prevRunningByAccount[j.accountId] = Boolean(j.running);
+        }
+
         if (captchaAccounts.length > 0) {
           elCaptchaAlert.textContent =
             'PERHATIAN: Verifikasi / CAPTCHA terdeteksi pada akun ' +
@@ -2351,6 +3115,7 @@
           renderSettings(accSettings, true);
         }
         renderAccountStats();
+        renderRecorderPanel();
         renderJobState(null);
         renderScheduleState(null);
         renderLogBufferForSelectedAccount();
@@ -2577,11 +3342,13 @@
           if (data.schedules) state.schedules = { ...state.schedules, ...data.schedules };
           if (data.settingsByAccount) state.settingsByAccount = { ...state.settingsByAccount, ...data.settingsByAccount };
           if (data.statsByAccount) state.statsByAccount = { ...state.statsByAccount, ...data.statsByAccount };
+          if (data.recorders) state.recordersByAccount = { ...state.recordersByAccount, ...data.recorders };
           renderAccounts(data.accounts);
           const activeId = getSelectedAccountId();
           const activeSettings = state.settingsByAccount[activeId] || data.settings;
           renderSettings(activeSettings, false);
           renderAccountStats();
+          renderRecorderPanel();
           renderJobState(data.jobs ? { jobs: data.jobs } : data.job);
           renderScheduleState(data.schedules ? { schedules: data.schedules } : data.schedule);
         } catch (err) {
@@ -2651,6 +3418,17 @@
         if (targetAcc === getSelectedAccountId()) {
           appendLogDomLine(entry);
         }
+
+        if (entry.text && /GOLD BAR (FOUND|DROP)/i.test(String(entry.text))) {
+          const nowGb = Date.now();
+          if (nowGb - state.lastGoldBarAlertAt > 10000) {
+            state.lastGoldBarAlertAt = nowGb;
+            const accLabel = getAccountDisplayName(targetAcc);
+            playAlertSound('goldbar', false);
+            sendDesktopNotification('GOLD BAR DROP!', 'Akun ' + accLabel + ' mendapatkan Gold Bar!', 'gbf-goldbar');
+            showToast('success', 'GOLD BAR DROP! (' + accLabel + ')', String(entry.text).slice(0, 120), 9000);
+          }
+        }
       }
 
       function connectSse() {
@@ -2668,6 +3446,10 @@
             if (payload.statsByAccount) {
               state.statsByAccount = { ...state.statsByAccount, ...payload.statsByAccount };
               renderAccountStats();
+            }
+            if (payload.recorders) {
+              state.recordersByAccount = { ...state.recordersByAccount, ...payload.recorders };
+              renderRecorderPanel();
             }
             if (payload.logsByAccount && typeof payload.logsByAccount === 'object') {
               state.logsByAccount = payload.logsByAccount;
@@ -2704,6 +3486,17 @@
               state.statsByAccount[payload.accountId] = payload.stats;
             }
             renderAccountStats();
+          } catch {}
+        });
+        es.addEventListener('recorder', ev => {
+          try {
+            const payload = JSON.parse(ev.data);
+            if (payload.recorders) {
+              state.recordersByAccount = { ...state.recordersByAccount, ...payload.recorders };
+            } else if (payload.accountId && payload.recorder) {
+              state.recordersByAccount[payload.accountId] = payload.recorder;
+            }
+            renderRecorderPanel();
           } catch {}
         });
         es.addEventListener('logs_cleared', ev => {
@@ -3328,12 +4121,402 @@
         }
       });
 
-      // Accessible Modal: Open, Escape to close, restore focus
-      async function openTemplateModal() {
-        const id = elTemplateSelect.value;
-        if (!id) return;
+      // Accessible Dual-Mode Preset Editor Modal (Visual Builder + Raw JSON)
+      const VE_STEP_CATALOG = [
+        { code: 'skill', label: 'Skill Karakter' },
+        { code: 'summon', label: 'Summon Slot' },
+        { code: 'quick_call', label: 'Quick Summon' },
+        { code: 'attack', label: 'Attack' },
+        { code: 'reload', label: 'Reload (F5)' },
+        { code: 'auto', label: 'Full Auto (+ Refresh)' },
+        { code: 'smart_full_auto', label: 'Smart Full Auto (+ Potion)' },
+        { code: 'guard', label: 'Guard' },
+        { code: 'heal', label: 'Heal Potion' },
+        { code: 'wait', label: 'Tunggu (Delay ms)' },
+        { code: 'confirm_result', label: 'Konfirmasi Result' },
+      ];
+
+      function createDefaultVisualStep(code) {
+        if (code === 'skill') return { code: 'skill', character: 1, skill: 1, ensureCast: true, waitForNetwork: 'ability_result.json' };
+        if (code === 'summon') return { code: 'summon', slot: 1, ensureCast: true, waitForNetwork: 'summon_result.json' };
+        if (code === 'quick_call') return { code: 'quick_call', waitForNetwork: 'summon_result.json' };
+        if (code === 'attack') return { code: 'attack', waitForNetwork: 'normal_attack_result.json' };
+        if (code === 'reload') return { code: 'reload' };
+        if (code === 'auto') return { code: 'auto', mode: 'full', reloadAfterAttack: true, delayAfterMs: 400, timeoutMs: 600000 };
+        if (code === 'smart_full_auto') return { code: 'smart_full_auto', tacticalSkillsMode: 'smart', quickSummon: true, autoPotion: true, bluePotionHpThreshold: 0.5, greenPotionHpThreshold: 0.45, delayAfterMs: 350 };
+        if (code === 'guard') return { code: 'guard' };
+        if (code === 'heal') return { code: 'heal', potionType: 'blue' };
+        if (code === 'wait') return { code: 'wait', ms: 1000 };
+        if (code === 'confirm_result') return { code: 'confirm_result' };
+        return { code: code || 'attack' };
+      }
+
+      function populateVisualOwnerOptions(selectedOwner) {
+        if (!elVeAccountOwner) return;
+        elVeAccountOwner.innerHTML = '';
+        const allOpt = document.createElement('option');
+        allOpt.value = '';
+        allOpt.textContent = 'Semua Akun (Umum)';
+        elVeAccountOwner.appendChild(allOpt);
+        for (const acc of state.accounts) {
+          const opt = document.createElement('option');
+          opt.value = acc.id;
+          opt.textContent = 'Khusus ' + acc.name + ' (' + acc.id + ')';
+          elVeAccountOwner.appendChild(opt);
+        }
+        elVeAccountOwner.value = selectedOwner || '';
+      }
+
+      function renderVisualSteps() {
+        if (!elVeStepsList) return;
+        elVeStepsList.innerHTML = '';
+        if (elVeStepCount) elVeStepCount.textContent = String(state.veSteps.length);
+
+        if (state.veSteps.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'field-hint';
+          empty.textContent = 'Belum ada step aksi. Klik tombol tambah di bawah untuk menyusun rotasi.';
+          elVeStepsList.appendChild(empty);
+          return;
+        }
+
+        state.veSteps.forEach((step, idx) => {
+          const rawCode = String(step.code || step.action || 'custom').toLowerCase();
+          const normCode = rawCode === 'full_auto' || rawCode === 'semi_auto' ? 'auto' : (rawCode === 'f5' ? 'reload' : rawCode);
+          const known = VE_STEP_CATALOG.some(c => c.code === normCode);
+
+          const card = document.createElement('div');
+          card.className = 've-step-card';
+
+          const head = document.createElement('div');
+          head.className = 've-step-head';
+
+          const num = document.createElement('span');
+          num.className = 've-step-num';
+          num.textContent = 'Step #' + (idx + 1);
+
+          const typeSelect = document.createElement('select');
+          typeSelect.style.flex = '1 1 180px';
+          typeSelect.style.minHeight = '34px';
+          typeSelect.style.padding = '4px 8px';
+          typeSelect.setAttribute('aria-label', 'Jenis aksi untuk Step ' + (idx + 1));
+          for (const item of VE_STEP_CATALOG) {
+            const opt = document.createElement('option');
+            opt.value = item.code;
+            opt.textContent = item.label;
+            typeSelect.appendChild(opt);
+          }
+          if (!known) {
+            const customOpt = document.createElement('option');
+            customOpt.value = rawCode;
+            customOpt.textContent = 'Lanjutan (' + rawCode + ')';
+            typeSelect.appendChild(customOpt);
+          }
+          typeSelect.value = known ? normCode : rawCode;
+          typeSelect.addEventListener('change', () => {
+            state.veSteps[idx] = createDefaultVisualStep(typeSelect.value);
+            renderVisualSteps();
+          });
+
+          const actions = document.createElement('div');
+          actions.className = 've-step-actions';
+
+          const upBtn = document.createElement('button');
+          upBtn.type = 'button';
+          upBtn.className = 've-mini-btn';
+          upBtn.textContent = 'Naik';
+          upBtn.disabled = idx === 0;
+          upBtn.addEventListener('click', () => {
+            const tmp = state.veSteps[idx - 1];
+            state.veSteps[idx - 1] = state.veSteps[idx];
+            state.veSteps[idx] = tmp;
+            renderVisualSteps();
+          });
+
+          const downBtn = document.createElement('button');
+          downBtn.type = 'button';
+          downBtn.className = 've-mini-btn';
+          downBtn.textContent = 'Turun';
+          downBtn.disabled = idx === state.veSteps.length - 1;
+          downBtn.addEventListener('click', () => {
+            const tmp = state.veSteps[idx + 1];
+            state.veSteps[idx + 1] = state.veSteps[idx];
+            state.veSteps[idx] = tmp;
+            renderVisualSteps();
+          });
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 've-mini-btn danger';
+          delBtn.textContent = 'Hapus';
+          delBtn.addEventListener('click', () => {
+            state.veSteps.splice(idx, 1);
+            renderVisualSteps();
+          });
+
+          actions.appendChild(upBtn);
+          actions.appendChild(downBtn);
+          actions.appendChild(delBtn);
+          head.appendChild(num);
+          head.appendChild(typeSelect);
+          head.appendChild(actions);
+          card.appendChild(head);
+
+          const fields = document.createElement('div');
+          fields.className = 've-step-fields';
+
+          const addNumField = (labelText, value, min, max, stepAttr, onChange) => {
+            const wrap = document.createElement('div');
+            const lbl = document.createElement('label');
+            lbl.textContent = labelText;
+            const inp = document.createElement('input');
+            inp.type = 'number';
+            if (min !== null) inp.min = String(min);
+            if (max !== null) inp.max = String(max);
+            if (stepAttr !== null) inp.step = String(stepAttr);
+            inp.value = value !== undefined && value !== null ? String(value) : '';
+            inp.addEventListener('change', () => onChange(inp.value));
+            wrap.appendChild(lbl);
+            wrap.appendChild(inp);
+            fields.appendChild(wrap);
+          };
+
+          const addSelectField = (labelText, value, optionsList, onChange) => {
+            const wrap = document.createElement('div');
+            const lbl = document.createElement('label');
+            lbl.textContent = labelText;
+            const sel = document.createElement('select');
+            for (const o of optionsList) {
+              const opt = document.createElement('option');
+              opt.value = o.value;
+              opt.textContent = o.label;
+              sel.appendChild(opt);
+            }
+            sel.value = value;
+            sel.addEventListener('change', () => onChange(sel.value));
+            wrap.appendChild(lbl);
+            wrap.appendChild(sel);
+            fields.appendChild(wrap);
+          };
+
+          const addBoolField = (labelText, checked, onChange) => {
+            const wrap = document.createElement('label');
+            wrap.style.display = 'flex';
+            wrap.style.alignItems = 'center';
+            wrap.style.gap = '6px';
+            wrap.style.minHeight = '36px';
+            wrap.style.cursor = 'pointer';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.checked = Boolean(checked);
+            cb.style.width = '16px';
+            cb.style.height = '16px';
+            cb.addEventListener('change', () => onChange(cb.checked));
+            wrap.appendChild(cb);
+            wrap.appendChild(document.createTextNode(labelText));
+            fields.appendChild(wrap);
+          };
+
+          if (normCode === 'skill') {
+            addNumField('Karakter (1-4)', step.character || 1, 1, 4, 1, v => { step.character = Math.max(1, Math.min(4, Number(v) || 1)); });
+            addNumField('Skill (1-4)', step.skill || 1, 1, 4, 1, v => { step.skill = Math.max(1, Math.min(4, Number(v) || 1)); });
+            addNumField('Target Karakter (ops)', step.targetCharacter || '', 1, 4, 1, v => {
+              if (v === '') delete step.targetCharacter;
+              else step.targetCharacter = Math.max(1, Math.min(4, Number(v) || 1));
+            });
+            addBoolField('Pastikan Cast', step.ensureCast !== false, c => { step.ensureCast = c; });
+          } else if (normCode === 'summon') {
+            addNumField('Slot Summon (1-6)', step.slot || 1, 1, 6, 1, v => { step.slot = Math.max(1, Math.min(6, Number(v) || 1)); });
+            addBoolField('Pastikan Cast', step.ensureCast !== false, c => { step.ensureCast = c; });
+          } else if (normCode === 'auto') {
+            addSelectField('Mode Auto', step.mode || 'full', [
+              { value: 'full', label: 'Full Auto' },
+              { value: 'semi', label: 'Semi Auto' },
+            ], v => { step.code = 'auto'; step.mode = v; });
+            addBoolField('Refresh F5 tiap Attack', Boolean(step.reloadAfterAttack), c => { step.reloadAfterAttack = c; });
+            addNumField('Jeda Refresh (ms)', step.delayAfterMs ?? 400, 0, 5000, 50, v => { step.delayAfterMs = Math.max(0, Number(v) || 0); });
+          } else if (normCode === 'smart_full_auto') {
+            addSelectField('Mode Skill', step.tacticalSkillsMode || 'smart', [
+              { value: 'smart', label: 'Smart (semua turn)' },
+              { value: 'turn1_only', label: 'Turn 1 saja' },
+              { value: 'off', label: 'Tanpa skill' },
+            ], v => { step.tacticalSkillsMode = v; });
+            addBoolField('Quick Summon T1', step.quickSummon !== false, c => { step.quickSummon = c; });
+            addBoolField('Auto Potion', step.autoPotion !== false, c => { step.autoPotion = c; });
+            addNumField('Blue Potion < (%)', Math.round((step.bluePotionHpThreshold ?? 0.5) * 100), 10, 95, 5, v => {
+              step.bluePotionHpThreshold = Number((Math.max(0.1, Math.min(0.95, (Number(v) || 50) / 100))).toFixed(2));
+            });
+            addNumField('Green Potion < (%)', Math.round((step.greenPotionHpThreshold ?? 0.45) * 100), 10, 95, 5, v => {
+              step.greenPotionHpThreshold = Number((Math.max(0.1, Math.min(0.95, (Number(v) || 45) / 100))).toFixed(2));
+            });
+          } else if (normCode === 'heal') {
+            addSelectField('Jenis Potion', step.potionType || 'blue', [
+              { value: 'blue', label: 'Blue Potion (All Party)' },
+              { value: 'green', label: 'Green Potion (1 Karakter)' },
+              { value: 'elixir', label: 'Full Elixir' },
+            ], v => { step.potionType = v; });
+          } else if (normCode === 'wait') {
+            addNumField('Durasi Tunggu (ms)', step.ms ?? 1000, 0, 60000, 100, v => { step.ms = Math.max(0, Number(v) || 0); });
+          } else if (!known) {
+            const info = document.createElement('span');
+            info.className = 'field-hint';
+            info.textContent = 'Step lanjutan ("' + rawCode + '") dipertahankan utuh. Gunakan Mode JSON untuk mengedit detailnya.';
+            fields.appendChild(info);
+          }
+
+          if (fields.children.length > 0) {
+            card.appendChild(fields);
+          }
+          elVeStepsList.appendChild(card);
+        });
+      }
+
+      function populateVisualFromTemplate(obj) {
+        const tmpl = obj && typeof obj === 'object' ? obj : {};
+        state.modalBaseTemplate = JSON.parse(JSON.stringify(tmpl));
+        elVeName.value = tmpl.name || '';
+        populateVisualOwnerOptions(tmpl.accountId || '');
+        elVeQuestUrl.value = tmpl.questUrl || '';
+        elVeDesc.value = tmpl.description || '';
+        elVeSpeed.value = ['stealth', 'fast', 'turbo'].includes(tmpl.speedProfile) ? tmpl.speedProfile : 'fast';
+        if (tmpl.chargeAttack === true || tmpl.chargeAttack === 'on' || tmpl.chargeAttack === 'auto') {
+          elVeOugi.value = 'on';
+        } else if (tmpl.chargeAttack === false || tmpl.chargeAttack === 'off' || tmpl.chargeAttack === 'hold') {
+          elVeOugi.value = 'off';
+        } else {
+          elVeOugi.value = '';
+        }
+        elVeSupporters.value = Array.isArray(tmpl.supporterPriority) ? tmpl.supporterPriority.join(', ') : '';
+        elVeAutoElixir.checked = tmpl.autoElixir !== false;
+        elVeAutoBerry.checked = Boolean(tmpl.autoBerry);
+        state.veSteps = Array.isArray(tmpl.steps) ? JSON.parse(JSON.stringify(tmpl.steps)) : [];
+        renderVisualSteps();
+      }
+
+      function buildTemplateFromVisual() {
+        const out = JSON.parse(JSON.stringify(state.modalBaseTemplate || {}));
+        out.name = elVeName.value.trim() || elModalId.value.trim() || 'Custom Workflow';
+        if (elVeDesc.value.trim()) out.description = elVeDesc.value.trim();
+        else delete out.description;
+
+        const owner = elVeAccountOwner.value.trim();
+        if (owner) out.accountId = owner;
+        else delete out.accountId;
+
+        out.mode = out.mode || 'combat';
+        out.questUrl = elVeQuestUrl.value.trim();
+        out.speedProfile = elVeSpeed.value || 'fast';
+        if (elVeOugi.value === 'on' || elVeOugi.value === 'off') {
+          out.chargeAttack = elVeOugi.value;
+        } else {
+          delete out.chargeAttack;
+        }
+
+        const supList = elVeSupporters.value
+          .split(',')
+          .map(s => s.trim())
+          .filter(Boolean);
+        out.supporterPriority = supList;
+        out.autoElixir = Boolean(elVeAutoElixir.checked);
+        out.autoBerry = Boolean(elVeAutoBerry.checked);
+        if (out.humanMotor === undefined) out.humanMotor = true;
+        if (out.stopOnCaptcha === undefined) out.stopOnCaptcha = true;
+        out.steps = state.veSteps.map(s => {
+          const copy = JSON.parse(JSON.stringify(s));
+          if (copy.code === 'full_auto') {
+            copy.code = 'auto';
+            copy.mode = copy.mode || 'full';
+          }
+          delete copy.action;
+          return copy;
+        });
+        return out;
+      }
+
+      function setModalMode(mode) {
+        hideNotice(elModalNotice);
+        if (mode === 'json') {
+          if (state.modalMode === 'visual') {
+            try {
+              const built = buildTemplateFromVisual();
+              elModalJson.value = JSON.stringify(built, null, 2);
+            } catch {}
+          }
+          state.modalMode = 'json';
+        } else {
+          if (state.modalMode === 'json' && elModalJson.value.trim()) {
+            try {
+              const parsed = JSON.parse(elModalJson.value);
+              populateVisualFromTemplate(parsed);
+            } catch (err) {
+              showNotice(elModalNotice, 'error', 'JSON belum valid untuk pindah ke Editor Visual: ' + err.message);
+              return;
+            }
+          }
+          state.modalMode = 'visual';
+        }
+        const isVisual = state.modalMode === 'visual';
+        elModalTabVisual.setAttribute('aria-selected', String(isVisual));
+        elModalTabJson.setAttribute('aria-selected', String(!isVisual));
+        elModalVisualPane.classList.toggle('hidden', !isVisual);
+        elModalJsonPane.classList.toggle('hidden', isVisual);
+        elFormatJsonBtn.classList.toggle('hidden', isVisual);
+        elModalSyncHint.textContent = isVisual
+          ? 'Perubahan di Editor Visual otomatis disinkronkan ke JSON saat disimpan.'
+          : 'Mengedit langsung kode JSON mentah. Klik Rapikan JSON untuk mengecek sintaks.';
+      }
+
+      document.querySelectorAll('[data-add-step]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const code = btn.getAttribute('data-add-step');
+          state.veSteps.push(createDefaultVisualStep(code));
+          renderVisualSteps();
+        });
+      });
+
+      elModalTabVisual.addEventListener('click', () => setModalMode('visual'));
+      elModalTabJson.addEventListener('click', () => setModalMode('json'));
+
+      async function openTemplateModal(isNew) {
         state.lastFocusBeforeModal = document.activeElement;
         hideNotice(elModalNotice);
+
+        if (isNew) {
+          const activeAccId = getSelectedAccountId();
+          elModalTitle.textContent = 'Buat Preset Workflow Baru';
+          elModalId.value = 'custom-' + activeAccId + '-rotasi';
+          const blankTemplate = {
+            name: 'Preset Baru (' + getAccountDisplayName(activeAccId) + ')',
+            description: 'Rotasi kustom buatan sendiri',
+            accountId: activeAccId,
+            mode: 'combat',
+            questUrl: 'https://game.granbluefantasy.jp/#quest/supporter/',
+            isSolo: true,
+            supporterPriority: [],
+            humanMotor: true,
+            stopOnCaptcha: true,
+            autoElixir: true,
+            autoBerry: false,
+            speedProfile: 'fast',
+            steps: [
+              createDefaultVisualStep('skill'),
+              createDefaultVisualStep('attack'),
+              createDefaultVisualStep('reload'),
+              createDefaultVisualStep('confirm_result'),
+            ],
+          };
+          populateVisualFromTemplate(blankTemplate);
+          elModalJson.value = JSON.stringify(blankTemplate, null, 2);
+          state.modalMode = 'visual';
+          setModalMode('visual');
+          elModal.classList.remove('hidden');
+          elModalId.focus();
+          return;
+        }
+
+        const id = elTemplateSelect.value;
+        if (!id) return;
+        elModalTitle.textContent = 'Edit Preset Workflow';
         elModalId.value = id;
         elModalJson.value = 'Memuat isi JSON...';
         elModal.classList.remove('hidden');
@@ -3344,6 +4527,15 @@
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Gagal memuat template.');
           elModalJson.value = data.raw;
+          try {
+            const parsed = JSON.parse(data.raw);
+            populateVisualFromTemplate(parsed);
+            state.modalMode = 'visual';
+            setModalMode('visual');
+          } catch {
+            state.modalMode = 'json';
+            setModalMode('json');
+          }
         } catch (err) {
           elModalJson.value = '';
           showNotice(elModalNotice, 'error', err.message);
@@ -3357,7 +4549,193 @@
         }
       }
 
-      elEditTemplateBtn.addEventListener('click', openTemplateModal);
+      elEditTemplateBtn.addEventListener('click', () => openTemplateModal(false));
+      if (elNewTemplateBtn) {
+        elNewTemplateBtn.addEventListener('click', () => openTemplateModal(true));
+      }
+
+      function openTemplateModalWithData(templateObj, suggestedId) {
+        state.lastFocusBeforeModal = document.activeElement;
+        hideNotice(elModalNotice);
+        elModalTitle.textContent = 'Simpan Hasil Rekaman Rotasi';
+        elModalId.value = suggestedId || ('rekaman-' + getSelectedAccountId());
+        populateVisualFromTemplate(templateObj);
+        elModalJson.value = JSON.stringify(templateObj, null, 2);
+        state.modalMode = 'visual';
+        setModalMode('visual');
+        elModal.classList.remove('hidden');
+        elModalId.focus();
+      }
+
+      function renderRecorderPanel() {
+        if (!elRecorderCard) return;
+        const activeId = getSelectedAccountId();
+        const rec = state.recordersByAccount[activeId];
+        const isActive = Boolean(rec && rec.active);
+        const steps = rec && Array.isArray(rec.steps) ? rec.steps : [];
+
+        elRecorderCard.classList.toggle('hidden', !isActive);
+        if (elRecordMacroBtn) {
+          elRecordMacroBtn.textContent = isActive ? 'Sedang Merekam...' : 'Rekam Rotasi';
+          elRecordMacroBtn.className = isActive ? 'btn btn-danger' : 'btn';
+        }
+        if (!isActive) return;
+
+        const accLabel = getAccountDisplayName(activeId);
+        if (elRecorderHeading) {
+          elRecorderHeading.textContent = 'Rekam Rotasi [' + accLabel + ']';
+        }
+        if (elRecorderStatusTag) {
+          if (rec.resultReached) {
+            elRecorderStatusTag.textContent = 'Result Tercapai (' + steps.length + ' step)';
+            elRecorderStatusTag.className = 'status-tag running';
+          } else {
+            elRecorderStatusTag.textContent = 'Merekam (Turn ' + (rec.currentTurn || 1) + ' | ' + steps.length + ' step)';
+            elRecorderStatusTag.className = 'status-tag error';
+          }
+        }
+
+        if (elRecorderMeta) {
+          elRecorderMeta.innerHTML = '';
+          const urlLine = document.createElement('div');
+          urlLine.textContent = 'URL Quest: ' + (rec.questUrl || 'belum terdeteksi (buka halaman Supporter dulu agar otomatis terisi)');
+          elRecorderMeta.appendChild(urlLine);
+
+          const extraParts = [];
+          if (Array.isArray(rec.supporterPriority) && rec.supporterPriority.length > 0) {
+            extraParts.push('Supporter: ' + rec.supporterPriority.join(', '));
+          }
+          if (rec.chargeAttack) {
+            extraParts.push('Ougi: ' + rec.chargeAttack.toUpperCase());
+          }
+          if (rec.fullAutoActive) {
+            extraParts.push('Mode Full Auto aktif');
+          }
+          if (extraParts.length > 0) {
+            const extraLine = document.createElement('div');
+            extraLine.textContent = extraParts.join(' | ');
+            elRecorderMeta.appendChild(extraLine);
+          }
+        }
+
+        if (elRecorderTimeline) {
+          elRecorderTimeline.innerHTML = '';
+          if (steps.length === 0) {
+            const empty = document.createElement('span');
+            empty.className = 'field-hint';
+            empty.textContent = 'Menunggu klik pertama di Chrome (Skill, Summon, Attack, F5 Reload, Guard, atau Full Auto)...';
+            elRecorderTimeline.appendChild(empty);
+          } else {
+            const grouped = new Map();
+            for (const item of steps) {
+              const t = item.turn || 1;
+              if (!grouped.has(t)) grouped.set(t, []);
+              grouped.get(t).push(item);
+            }
+            for (const [turnNo, list] of grouped.entries()) {
+              const row = document.createElement('div');
+              row.className = 'recorder-turn-row';
+              const badge = document.createElement('span');
+              badge.className = 'recorder-turn-badge';
+              badge.textContent = 'Turn ' + turnNo;
+              row.appendChild(badge);
+              for (const s of list) {
+                const pill = document.createElement('span');
+                pill.className = 'recorder-step-pill';
+                pill.textContent = s.label || (s.step && s.step.code) || 'aksi';
+                row.appendChild(pill);
+              }
+              elRecorderTimeline.appendChild(row);
+            }
+            elRecorderTimeline.scrollTop = elRecorderTimeline.scrollHeight;
+          }
+        }
+      }
+
+      if (elRecordMacroBtn) {
+        elRecordMacroBtn.addEventListener('click', async () => {
+          hideNotice(elRunnerNotice);
+          const accountId = getSelectedAccountId();
+          const cur = state.recordersByAccount[accountId];
+          if (cur && cur.active) {
+            elRecorderCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            return;
+          }
+          try {
+            const res = await fetch('/api/recorder/start', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ accountId }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Gagal memulai perekam rotasi.');
+            if (data.recorders) state.recordersByAccount = { ...state.recordersByAccount, ...data.recorders };
+            renderRecorderPanel();
+            showToast('warn', 'Perekam Rotasi Aktif', 'Silakan mainkan 1 battle di Chrome ' + getAccountDisplayName(accountId) + ' lalu klik Selesai & Buka Editor.', 6000);
+          } catch (err) {
+            showNotice(elRunnerNotice, 'error', err.message);
+          }
+        });
+      }
+
+      if (elRecorderFinishBtn) {
+        elRecorderFinishBtn.addEventListener('click', async () => {
+          const accountId = getSelectedAccountId();
+          try {
+            const res = await fetch('/api/recorder/stop', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ accountId }),
+            });
+            const data = await res.json();
+            if (data.recorders) state.recordersByAccount = { ...state.recordersByAccount, ...data.recorders };
+            renderRecorderPanel();
+            if (data.template && Array.isArray(data.template.steps) && data.template.steps.length > 0) {
+              const stamp = new Date().toTimeString().slice(0, 5).replace(':', '');
+              openTemplateModalWithData(data.template, 'rekaman-' + accountId + '-' + stamp);
+              showToast('success', 'Rekaman Selesai', data.template.steps.length + ' step siap direview dan disimpan di Editor Preset.');
+            } else {
+              showNotice(elRunnerNotice, 'warn', 'Rekaman dihentikan, namun belum ada step aksi battle yang terekam.');
+            }
+          } catch (err) {
+            showNotice(elRunnerNotice, 'error', err.message);
+          }
+        });
+      }
+
+      if (elRecorderClearBtn) {
+        elRecorderClearBtn.addEventListener('click', async () => {
+          const accountId = getSelectedAccountId();
+          try {
+            const res = await fetch('/api/recorder/clear', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ accountId }),
+            });
+            const data = await res.json();
+            if (data.recorders) state.recordersByAccount = { ...state.recordersByAccount, ...data.recorders };
+            renderRecorderPanel();
+            showToast('warn', 'Rekaman Dikosongkan', 'Silakan ulangi klik rotasi dari awal.');
+          } catch {}
+        });
+      }
+
+      if (elRecorderCancelBtn) {
+        elRecorderCancelBtn.addEventListener('click', async () => {
+          const accountId = getSelectedAccountId();
+          try {
+            const res = await fetch('/api/recorder/stop', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ accountId }),
+            });
+            const data = await res.json();
+            if (data.recorders) state.recordersByAccount = { ...state.recordersByAccount, ...data.recorders };
+            renderRecorderPanel();
+            showToast('warn', 'Rekaman Dibatalkan', 'Perekam rotasi dimatikan dan hook Chrome dibersihkan.');
+          } catch {}
+        });
+      }
       elCloseModalBtn.addEventListener('click', closeTemplateModal);
       elModal.addEventListener('click', ev => {
         if (ev.target === elModal) closeTemplateModal();
@@ -3387,11 +4765,26 @@
           return;
         }
 
+        let rawPayload = elModalJson.value;
+        if (state.modalMode === 'visual') {
+          const built = buildTemplateFromVisual();
+          if (!built.questUrl) {
+            showNotice(elModalNotice, 'error', 'URL Quest tidak boleh kosong.');
+            return;
+          }
+          if (!Array.isArray(built.steps) || built.steps.length === 0) {
+            showNotice(elModalNotice, 'error', 'Tambahkan minimal 1 step aksi sebelum menyimpan.');
+            return;
+          }
+          rawPayload = JSON.stringify(built, null, 2);
+          elModalJson.value = rawPayload;
+        }
+
         try {
           const res = await fetch('/api/templates/' + encodeURIComponent(id), {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ raw: elModalJson.value }),
+            body: JSON.stringify({ raw: rawPayload }),
           });
           const data = await res.json();
           if (!res.ok) {
@@ -3401,7 +4794,8 @@
           const warnText = Array.isArray(data.warnings) && data.warnings.length > 0
             ? ' Catatan: ' + data.warnings.join(' | ')
             : '';
-          showNotice(elModalNotice, 'success', 'Template "' + data.id + '" valid dan tersimpan.' + warnText);
+          showNotice(elModalNotice, 'success', 'Preset "' + data.id + '" valid dan tersimpan.' + warnText);
+          showToast('success', 'Preset Tersimpan', 'Preset "' + data.id + '" siap digunakan.');
           await loadTemplates(data.id);
         } catch (err) {
           showNotice(elModalNotice, 'error', err.message);
@@ -3409,6 +4803,7 @@
       });
 
       // Boot
+      activateLeftTab(state.activeLeftTab, false);
       Promise.all([loadState(), loadTemplates()]).then(() => {
         loadRunnerPrefsForAccount(getSelectedAccountId());
         syncWindowedLockWithCpuDiet();
