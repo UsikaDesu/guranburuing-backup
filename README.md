@@ -1,25 +1,27 @@
 # Granblue Fantasy Local Control Dashboard & Automation
 
-Alat bantu otomasi dan kontrol lokal untuk **Granblue Fantasy (GBF)** menggunakan **Bun** dan **Chrome DevTools Protocol (CDP)**. Semua kontrol utama tersedia di Web Dashboard lokal (`http://localhost:3030`) dengan dukungan multi-akun terpisah, simulasi klik manusia, deteksi CAPTCHA, statistik per akun, dan peta persebaran klik mouse.
+> **Language / Bahasa:** **English** | [Bahasa Indonesia](./README.id.md)
+
+Local automation suite and control panel for **Granblue Fantasy (GBF)** powered by **Bun** and **Chrome DevTools Protocol (CDP)**. All primary controls live in a local Web Dashboard (`http://localhost:3030`) with isolated multi-account support, human-like mouse motor simulation, CAPTCHA detection, per-account statistics, and a real-time mouse click heatmap.
 
 ---
 
-## Yang Perlu Disiapkan
+## Prerequisites
 
-1. **Google Chrome** (atau browser berbasis Chromium).
-2. **[Bun](https://bun.sh)** versi 1.2 atau lebih baru.
-   - Di Windows (PowerShell):
+1. **Google Chrome** (or any Chromium-based browser).
+2. **[Bun](https://bun.sh)** v1.2 or newer.
+   - On Windows (PowerShell):
      ```powershell
      powershell -c "irm bun.sh/install.ps1 | iex"
      ```
-3. **Git** (opsional, jika ingin clone dan update lewat terminal).
+3. **Git** (optional, if you want to clone and pull updates from the terminal).
 
 ---
 
-## Tutorial Setup (Sekali Saja)
+## One-Time Setup Guide
 
-### 1. Download & Install Dependensi
-Buka PowerShell di folder tujuan, lalu jalankan:
+### 1. Clone & Install Dependencies
+Open PowerShell in your target folder and run:
 
 ```powershell
 git clone https://github.com/UsikaDesu/guranburuing-backup.git
@@ -27,22 +29,22 @@ cd guranburuing-backup
 bun install
 ```
 
-### 2. Buat File Konfigurasi Lokal
-Salin file contoh menjadi file konfigurasi aktif:
+### 2. Create Local Configuration Files
+Copy the example templates into active config files:
 
 ```powershell
 copy .env.example .env
 copy accounts.config.example.json accounts.config.json
 ```
 
-### 3. Atur Daftar Akun (`accounts.config.json`)
-Buka `accounts.config.json` lalu sesuaikan akun yang ingin dipakai. Setiap akun wajib memakai **`cdpPort`** dan **`profileDir`** yang berbeda agar tidak bentrok.
+### 3. Configure Accounts (`accounts.config.json`)
+Edit `accounts.config.json` for your accounts. Each account must use a unique **`cdpPort`** and **`profileDir`** so sessions never collide.
 
 ```json
 [
   {
     "id": "acc1",
-    "name": "Akun Utama",
+    "name": "Main Account",
     "enabled": true,
     "service": "mobage",
     "cdpPort": 9225,
@@ -51,7 +53,7 @@ Buka `accounts.config.json` lalu sesuaikan akun yang ingin dipakai. Setiap akun 
   },
   {
     "id": "acc2",
-    "name": "Akun Kedua",
+    "name": "Alt Account",
     "enabled": true,
     "service": "mobage",
     "cdpPort": 9226,
@@ -61,55 +63,55 @@ Buka `accounts.config.json` lalu sesuaikan akun yang ingin dipakai. Setiap akun 
 ]
 ```
 
-> **Tips Windows:** Gunakan port mulai dari `9225`, `9226`, dst. Port `9222` sering sudah terpakai oleh Microsoft Edge WebView2 di Windows.
+> **Windows Tip:** Start ports at `9225`, `9226`, etc. Port `9222` is frequently occupied by Microsoft Edge WebView2 on Windows.
 
-### 4. Login Pertama Kali (Simpan Sesi & Cookies)
-Jalankan perintah setup untuk masing-masing akun agar jendela Chrome terbuka dan kamu bisa login secara manual satu kali:
+### 4. First-Time Login (Save Session & Cookies)
+Run the setup command for each account to open a visible Chrome window and sign in manually once:
 
 ```powershell
 bun run account:setup acc1 --windowed
 ```
 
-1. Login ke akun Granblue Fantasy (Mobage / DMM / Google) di jendela Chrome yang muncul sampai masuk ke halaman `#mypage`.
-2. Sistem otomatis menyimpan sesi dan cookies ke `data/acc1-cookies.json`.
-3. Jika memakai akun kedua, ulangi dengan `bun run account:setup acc2 --windowed`.
+1. Log in to your Granblue Fantasy account (Mobage / DMM / Google) in the Chrome window until `#mypage` loads.
+2. The tool automatically saves your session and cookies to `data/acc1-cookies.json`.
+3. If you have a second account, repeat with `bun run account:setup acc2 --windowed`.
 
-Setelah tahap ini selesai, bot bisa dijalankan di background (Headless) tanpa perlu login ulang.
-
----
-
-## Cara Menjalankan Bot (App Mode & Web Dashboard)
-
-Klik ganda file **`Start-GBF-UI.bat`** di folder utama (atau jalankan `bun run ui` di terminal). Sistem otomatis membuka **GBF Control Panel** dalam jendela App mandiri (tanpa address bar dan tab browser) pada **`http://localhost:3030`**.
-
-### Fitur Utama di Dashboard
-
-- **Multi-Akun Bersamaan**: Bilah status semua akun selalu terlihat di bagian atas sehingga kamu bisa memantau dan berpindah antar akun dengan sekali klik. Bisa juga membuka dua jendela lewat `http://localhost:3030/?account=acc1` dan `?account=acc2`.
-- **Tab Kontrol Ringkas (`Workflow` | `Kecepatan` | `Statistik & Peta`)**: Pengaturan kecepatan, `Execution Mode` (`hybrid`/`dom`), speedup animasi, dan preset terakhir diingat terpisah per akun. Selama workflow berjalan, tombol pengaturan otomatis dikunci agar tidak salah pencet.
-- **Editor Preset Visual & Rekam Rotasi (Macro)**: Buat/edit rotasi per-turn lewat dropdown tanpa mengetik JSON, atau klik **Rekam Rotasi** lalu mainkan 1 battle secara manual agar Turn 1, Turn 2, dst otomatis berubah menjadi preset workflow.
-- **Mode Berhenti & Stop Halus**: Bisa berhenti berdasarkan **Jumlah Run**, **Durasi (Menit)**, atau **Tanpa Batas**. Klik **Hentikan** sekali akan menunggu battle dan layar result selesai dulu lalu berhenti bersih; klik kedua (**Paksa Stop Sekarang**) untuk mematikan paksa.
-- **Auto-Heal Potion di Smart Full Auto**: Otomatis memprioritaskan skill heal gratis, lalu memakai **Blue Potion** (< 50% HP) atau **Green Potion** (< 45% HP pada karakter terendah) dengan proteksi anti-Zombified & Strong Armed.
-- **Live Preview & Mode Hemat CPU/RAM**: Pantau layar Chrome Headless secara langsung (termasuk klik/ketik manual saat CAPTCHA muncul), plus tombol **Tutup Chrome Bot** untuk membebaskan RAM.
-- **Notifikasi Suara & Desktop**: Alarm bunyi bawaan (bisa di-mute) dan popup notifikasi Windows/browser saat muncul **CAPTCHA**, **Gold Bar drop**, atau **sesi selesai**.
-- **Statistik Akun & Peta Klik Mouse**: Mencatat total run, jam aktif, frekuensi CAPTCHA, dan heatmap persebaran klik mouse secara realtime.
-- **Mode Log Simple vs Debug**: Pilih **Mode Simple** untuk ringkasan rapi tiap run (sukses/gagal, durasi, honors), atau **Mode Debug** untuk log teknis lengkap.
+Once done, the bot can run in the background (Headless) without cold re-logins.
 
 ---
 
-## Mengedit atau Membuat Preset Workflow
+## Running the Bot (App Mode & Web Dashboard)
 
-Semua preset tersimpan sebagai file JSON di folder `templates/`. Kamu bisa membuatnya dengan 3 cara:
-1. Klik **Rekam Rotasi** di dashboard lalu mainkan 1 battle manual.
-2. Klik **Buat Baru** / **Edit Preset** di dashboard memakai **Editor Visual** (atau pindah ke **Mode JSON**).
-3. Edit langsung file di `templates/` lalu validasi dengan `bun run workflow:validate`.
+Double-click **`Start-GBF-UI.bat`** in the root folder (or run `bun run ui` in the terminal). It automatically launches **GBF Control Panel** in a standalone desktop App window (without address bar or browser tabs) at **`http://localhost:3030`**.
 
-> **Panduan Lengkap & Contoh Preset:** Baca **[Wiki Panduan Preset & Fitur Lengkap](./docs/WIKI.md)** untuk referensi semua field, seluruh kode aksi (`skill`, `summon`, `auto` + `reloadAfterAttack`, `smart_full_auto` + Auto Potion, `repeat`, `guard`, `wait_wave`), serta 6 contoh preset siap pakai (1T burst, 2-3T manual, NM150 FA Refresh, Smart FA, PBHL Raid Finder, dan Multi-Wave).
+### Key Dashboard Features
 
-Contoh struktur sederhana:
+- **Concurrent Multi-Account Control**: An always-visible top status bar shows all accounts so you can monitor and switch between them in one click. You can also open side-by-side windows via `http://localhost:3030/?account=acc1` and `?account=acc2`.
+- **Tabbed Left Workspace (`Workflow` | `Speed` | `Stats & Map`)**: Speed profile, `Execution Mode` (`hybrid`/`dom`), animation speedup, and last-used preset are stored separately per account. Settings lock automatically while that account is running.
+- **Visual Preset Editor & Macro Recorder**: Build or edit per-turn rotations using dropdowns without writing raw JSON, or click **Record Rotation** (`Rekam Rotasi`) and play 1 battle manually to turn Turn 1, Turn 2, etc. into a workflow preset automatically.
+- **Stop Modes & Graceful Stop**: Stop by **Run Count**, **Duration (Minutes)**, or **Unlimited**. Clicking **Stop** once finishes the active battle through the result screen before exiting cleanly; a second click (**Force Stop Now**) terminates immediately.
+- **Auto-Heal Potions in Smart Full Auto**: Prioritizes free character heal skills first, then automatically uses **Blue Potion** (< 50% avg HP) or **Green Potion** (< 45% HP on lowest ally) with Zombified and Strong Armed protection.
+- **Live Preview & CPU/RAM Saver Mode**: Watch the Headless Chrome screen live (including manual clicks and text input when CAPTCHA appears), plus a **Close Bot Chrome** button to free RAM when idle.
+- **Sound & Desktop Alerts**: Built-in WebAudio alarms (mutable) and browser/Windows desktop notifications for **CAPTCHA**, **Gold Bar drops**, and **run completion**.
+- **Account Stats & Click Heatmap**: Tracks total runs, active hours, CAPTCHA frequency, and a real-time mouse click distribution heatmap.
+- **Simple vs Debug Logs**: Switch between **Simple Mode** (clean per-run summary of pass/fail, duration, honors) and **Debug Mode** (full raw console output).
+
+---
+
+## Creating or Editing Workflow Presets
+
+All presets are stored as JSON files in `templates/`. You can create or edit them in 3 ways:
+1. Click **Rekam Rotasi** (Record Rotation) in the dashboard and play 1 battle manually.
+2. Click **Buat Baru** (New) or **Edit Preset** in the dashboard using the **Visual Editor** (or switch to **JSON Mode**).
+3. Edit files directly in `templates/` and validate with `bun run workflow:validate`.
+
+> **Full Reference & Examples:** Read the **[Preset & Feature Wiki](./docs/WIKI.md)** for all header fields, every step action (`skill`, `summon`, `auto` + `reloadAfterAttack`, `smart_full_auto` + Auto Potion, `repeat`, `guard`, `wait_wave`), and 6 ready-to-use preset examples (1T burst, 2-3T manual, NM150 FA Refresh, Smart FA, PBHL Raid Finder, and Multi-Wave).
+
+Minimal preset structure:
 
 ```json
 {
-  "name": "Contoh Rotasi 1 Turn",
+  "name": "Example 1-Turn Rotation",
   "accountId": "acc1",
   "mode": "combat",
   "questUrl": "https://game.granbluefantasy.jp/#quest/supporter/980671/1/0/10116",
@@ -127,24 +129,24 @@ Contoh struktur sederhana:
 }
 ```
 
-- Field **`accountId`** bersifat opsional. Jika diisi (misal `"acc1"`), preset hanya muncul di dropdown akun tersebut.
+- The **`accountId`** field is optional. When set (e.g. `"acc1"`), the preset only appears in that account's dropdown.
 
-### Kode Aksi yang Paling Sering Dipakai
+### Most Used Action Codes
 
-| Kode Aksi | Parameter Utama | Fungsi |
+| Action Code | Key Parameters | Purpose |
 | :--- | :--- | :--- |
-| `skill` | `character` (1-4), `skill` (1-4) | Menekan skill karakter |
-| `summon` | `slot` (1-6) | Memanggil summon sesuai slot |
-| `quick_call` | - | Memanggil Quick Summon |
-| `attack` | - | Menekan tombol Attack |
-| `reload` | - | Refresh halaman (F5) untuk potong animasi |
-| `auto` | `mode` (`full`/`semi`), `reloadAfterAttack` | Mengaktifkan Full Auto bawaan game (bisa auto-refresh tiap selesai attack) |
-| `smart_full_auto` | `tacticalSkillsMode`, `quickSummon` | Casting skill taktis otomatis + Quick Summon + F5 reload |
-| `guard` | - | Mengaktifkan Guard |
-| `heal` | `potionType` (`green`/`blue`/`elixir`) | Menggunakan potion |
-| `confirm_result` | - | Konfirmasi layar result dan lanjut ke run berikutnya |
+| `skill` | `character` (1-4), `skill` (1-4) | Cast a character skill |
+| `summon` | `slot` (1-6) | Call a summon by slot |
+| `quick_call` | - | Trigger Quick Summon |
+| `attack` | - | Click the Attack button |
+| `reload` | - | Refresh page (F5) to skip combat animations |
+| `auto` | `mode` (`full`/`semi`), `reloadAfterAttack` | Enable in-game Full Auto (can auto-refresh after each attack) |
+| `smart_full_auto` | `tacticalSkillsMode`, `quickSummon` | Tactical auto-skill casting + Quick Summon + F5 reload + Auto Potion |
+| `guard` | - | Enable Guard All |
+| `heal` | `potionType` (`green`/`blue`/`elixir`) | Use a temporary battle potion |
+| `confirm_result` | - | Confirm the result screen and loop to the next run |
 
-Setelah mengedit preset secara manual, cek apakah formatnya valid dengan:
+After editing presets manually, validate all templates with:
 
 ```powershell
 bun run workflow:validate
@@ -152,46 +154,44 @@ bun run workflow:validate
 
 ---
 
-## Perintah CLI Berguna
+## Useful CLI Commands
 
-Selain lewat Web Dashboard, beberapa perintah terminal berikut bisa dipakai langsung:
-
-| Perintah | Fungsi |
+| Command | Purpose |
 | :--- | :--- |
-| `bun run ui` | Menjalankan Web Dashboard lokal di `http://localhost:3030` |
-| `bun run account:setup acc1 --windowed` | Setup login pertama kali untuk `acc1` |
-| `bun src/cli/run-workflow.ts acc1 <nama-template> <jumlah-run>` | Menjalankan template tertentu lewat terminal |
-| `bun run daily` | Menjalankan rutinitas harian (Pro Skip, Rupie Gacha) |
-| `bun run daily:host` | Host raid harian |
-| `bun run discord:bot` | Menjalankan bot Discord (notifikasi & balas CAPTCHA lewat DM) |
-| `bun run audit:secrets` | Mengecek agar tidak ada file pribadi/rahasia yang ikut ter-commit |
+| `bun run ui` | Start the local Web Dashboard at `http://localhost:3030` |
+| `bun run account:setup acc1 --windowed` | First-time browser login setup for `acc1` |
+| `bun src/cli/run-workflow.ts acc1 <template-name> <runs>` | Run a specific template from the terminal |
+| `bun run daily` | Run daily chores (Pro Skips, Rupie Gacha) |
+| `bun run daily:host` | Run daily raid hosting |
+| `bun run discord:bot` | Start the Discord bot (alerts & 2-way CAPTCHA DM relay) |
+| `bun run audit:secrets` | Audit tracked files to ensure no credentials or private data leak |
 
 ---
 
-## Integrasi Notifikasi (Opsional)
+## Optional Notification Integrations
 
-Jika ingin menerima notifikasi CAPTCHA atau drop langka, isi variabel yang diperlukan di file `.env`:
+To receive CAPTCHA or rare drop alerts externally, fill in the relevant keys in `.env`:
 
-- **Discord (2-Way CAPTCHA DM & Remote)**: isi `DISCORD_BOT_TOKEN` dan `DISCORD_USER_ID`.
-- **Discord Webhook (Notifikasi Drop)**: isi `DISCORD_WEBHOOK_URL`.
-- **Telegram (Notifikasi Darurat)**: isi `TELEGRAM_BOT_TOKEN` dan `TELEGRAM_CHAT_ID`.
-- **WhatsApp (Peringatan Darurat 1 Arah)**: isi `CALLMEBOT_PHONE` dan `CALLMEBOT_APIKEY`.
+- **Discord (2-Way CAPTCHA DM & Remote)**: set `DISCORD_BOT_TOKEN` and `DISCORD_USER_ID`.
+- **Discord Webhook (Drop Alerts)**: set `DISCORD_WEBHOOK_URL`.
+- **Telegram (Emergency Alerts)**: set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`.
+- **WhatsApp (1-Way Urgent Alerts)**: set `CALLMEBOT_PHONE` and `CALLMEBOT_APIKEY`.
 
-Jika tidak dipakai, cukup biarkan kosong.
+Leave unused fields blank.
 
 ---
 
-## Keamanan & Privasi
+## Security & Privacy
 
-File berikut sudah otomatis diblokir oleh `.gitignore` agar tidak pernah ikut ter-upload ke GitHub:
+The following files are blocked by `.gitignore` so they are never uploaded to GitHub:
 
-- `.env` (token bot, webhook, API key)
-- `accounts.config.json` (daftar akun)
-- `data/*-cookies.json` (cookies sesi login)
-- `data/dashboard-account-settings.json` & `data/dashboard-account-stats.json` (pengaturan & statistik lokal)
-- `logs/` dan profil browser Chrome lokal
+- `.env` (bot tokens, webhooks, API keys)
+- `accounts.config.json` (account registry)
+- `data/*-cookies.json` (session login cookies)
+- `data/dashboard-account-settings.json` & `data/dashboard-account-stats.json` (local settings & stats)
+- `logs/` and local Chrome browser profiles
 
-Sebelum melakukan `git push` kapan saja, jalankan pengecekan keamanan:
+Before running `git push` at any time, run the security audit:
 
 ```powershell
 bun run audit:secrets
@@ -199,8 +199,8 @@ bun run audit:secrets
 
 ---
 
-## Disclaimer & Lisensi
+## Disclaimer & License
 
-Alat ini dibuat untuk keperluan edukasi dan otomasi pribadi. Granblue Fantasy adalah merek dagang milik Cygames, Inc. Penggunaan alat otomasi berisiko melanggar ketentuan layanan game; seluruh risiko penggunaan menjadi tanggung jawab pengguna.
+This tool is provided for educational and personal workflow automation purposes. Granblue Fantasy is a registered trademark of Cygames, Inc. Using automation tools may violate the game's Terms of Service; all operational risks rest with the user.
 
-Lisensi: [MIT License](./LICENSE).
+License: [MIT License](./LICENSE).

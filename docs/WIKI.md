@@ -1,48 +1,50 @@
-# Wiki Panduan Preset & Fitur Lengkap
+# Preset & Feature Wiki
 
-Panduan lanjutan untuk membuat, memodifikasi, dan menguji preset workflow di **GBF Control Panel** (baik lewat **Rekam Rotasi**, **Editor Visual**, maupun **JSON manual**).
+> **Language / Bahasa:** **English** | [Bahasa Indonesia](./WIKI.id.md) | [Back to README](../README.md)
 
-## Daftar Isi
+Detailed reference for creating, editing, and testing workflow presets in **GBF Control Panel** (via **Macro Recorder**, **Visual Editor**, or **manual JSON**).
 
-1. [3 Cara Membuat Preset](#1-3-cara-membuat-preset)
-2. [Cara Mendapatkan URL Quest yang Benar](#2-cara-mendapatkan-url-quest-yang-benar)
-3. [Referensi Field Utama Preset (Header)](#3-referensi-field-utama-preset-header)
-4. [Referensi Lengkap Step Aksi (`steps`)](#4-referensi-lengkap-step-aksi-steps)
-5. [Contoh Preset Siap Pakai](#5-contoh-preset-siap-pakai)
-   - [Contoh 1: 1-Turn Burst (Meat / NM90 / NM95)](#contoh-1-1-turn-burst-meat--nm90--nm95)
-   - [Contoh 2: Rotasi Manual 2-3 Turn (Per Turn + Target Skill + Guard)](#contoh-2-rotasi-manual-2-3-turn-per-turn--target-skill--guard)
-   - [Contoh 3: Opening Manual lalu Full Auto + Refresh (NM150 / NM200)](#contoh-3-opening-manual-lalu-full-auto--refresh-nm150--nm200)
-   - [Contoh 4: Smart Full Auto + Auto Green/Blue Potion](#contoh-4-smart-full-auto--auto-greenblue-potion)
-   - [Contoh 5: Raid Finder / Gold Bar Farm dengan Target Honors](#contoh-5-raid-finder--gold-bar-farm-dengan-target-honors)
-   - [Contoh 6: Quest Multi-Wave (2 Wave)](#contoh-6-quest-multi-wave-2-wave)
-6. [Pengaturan Ritme Klik, Statistik, dan Heatmap](#6-pengaturan-ritme-klik-statistik-dan-heatmap)
-7. [Troubleshooting Cepat](#7-troubleshooting-cepat)
+## Table of Contents
+
+1. [3 Ways to Create Presets](#1-3-ways-to-create-presets)
+2. [How to Get the Right Quest URL](#2-how-to-get-the-right-quest-url)
+3. [Preset Header Field Reference](#3-preset-header-field-reference)
+4. [Full Step Action Reference (`steps`)](#4-full-step-action-reference-steps)
+5. [Ready-to-Use Preset Examples](#5-ready-to-use-preset-examples)
+   - [Example 1: 1-Turn Burst (Meat / NM90 / NM95)](#example-1-1-turn-burst-meat--nm90--nm95)
+   - [Example 2: 2-3 Turn Manual Rotation (Per Turn + Targeted Skill + Guard)](#example-2-2-3-turn-manual-rotation-per-turn--targeted-skill--guard)
+   - [Example 3: Manual Opening then Full Auto + Refresh (NM150 / NM200)](#example-3-manual-opening-then-full-auto--refresh-nm150--nm200)
+   - [Example 4: Smart Full Auto + Auto Green/Blue Potion](#example-4-smart-full-auto--auto-greenblue-potion)
+   - [Example 5: Raid Finder / Gold Bar Farm with Target Honors](#example-5-raid-finder--gold-bar-farm-with-target-honors)
+   - [Example 6: Multi-Wave Quest (2 Waves)](#example-6-multi-wave-quest-2-waves)
+6. [Click Rhythm, Statistics, and Heatmap](#6-click-rhythm-statistics-and-heatmap)
+7. [Quick Troubleshooting](#7-quick-troubleshooting)
 
 ---
 
-## 1. 3 Cara Membuat Preset
+## 1. 3 Ways to Create Presets
 
-### Cara A: Rekam Rotasi Otomatis (Paling Mudah)
-Cocok jika kamu ingin langsung memainkan 1 battle manual dan mengubahnya menjadi preset otomatis:
-1. Pilih akun di bilah atas dashboard, pastikan Chrome bot akun tersebut sedang terbuka (atau klik **Buka GBF (Headless)** lalu nyalakan **Live Preview**).
-2. Di tab **Workflow**, klik tombol **Rekam Rotasi**.
-3. Buka halaman **Supporter** quest yang ingin direkam (supaya `questUrl` dan pilihan Supporter otomatis tercatat), lalu mainkan 1 battle secara manual:
-   - Klik Skill (termasuk skill yang memilih target teman), Summon slot 1-6, Quick Summon, Guard, Ougi ON/OFF, Potion, Attack, maupun tekan **F5** untuk reload.
-   - Jika kamu menyalakan **Full Auto** lalu menekan **F5** setelah Attack, perekam otomatis mencatatnya sebagai `Full Auto + Refresh F5`.
-4. Setiap klik muncul langsung di kartu **Rekam Rotasi** dan otomatis dikelompokkan menjadi **Turn 1**, **Turn 2**, **Turn 3**, hingga **Result Screen**.
-5. Klik **Selesai & Buka Editor** -> cek/rapikan di **Editor Visual** -> beri nama file preset -> klik **Validasi dan Simpan**.
+### Method A: Macro Recorder (Easiest)
+Ideal if you want to play 1 battle manually and convert it into an automated preset:
+1. Select an account in the top bar and make sure that account's bot Chrome is open (or click **Buka GBF (Headless)** and enable **Live Preview**).
+2. In the **Workflow** tab, click **Rekam Rotasi** (Record Rotation).
+3. Open the quest **Supporter** page so `questUrl` and your Supporter choice are captured automatically, then play 1 battle manually:
+   - Click Skills (including targeted ally skills), Summon slots 1-6, Quick Summon, Guard, Ougi ON/OFF, Potions, Attack, or press **F5** to reload.
+   - If you turn on **Full Auto** and press **F5** after Attack, the recorder automatically upgrades it to `Full Auto + Refresh F5`.
+4. Every action appears live in the **Rekam Rotasi** card, grouped into **Turn 1**, **Turn 2**, **Turn 3**, up to the **Result Screen**.
+5. Click **Selesai & Buka Editor** -> review in the **Visual Editor** -> enter a file name -> click **Validasi dan Simpan**.
 
-> Saat dijalankan ulang nanti, preset hasil rekaman tetap dijalankan lewat **Universal Workflow Engine + Human Motor** (klik Gaussian acak, kursor Bézier, delay Log-Normal, dan deteksi CAPTCHA), bukan macro klik piksel statis.
+> When executed later, recorded presets still run through the **Universal Workflow Engine + Human Motor** (Gaussian click jitter, Bezier cursor curves, Log-Normal delays, and CAPTCHA detection), not fixed-pixel replay.
 
-### Cara B: Editor Preset Visual (Tanpa Ngetik JSON)
-1. Di tab **Workflow**, klik **Buat Baru** (untuk preset baru) atau pilih preset yang ada lalu klik **Edit Preset**.
-2. Isi pengaturan dasar: Nama, Pemilik Akun, URL Quest, Supporter, Ougi, Speed Profile.
-3. Susun urutan step memakai tombol tambah cepat (`+ Skill`, `+ Summon`, `+ Attack`, `+ Reload F5`, `+ Full Auto Refresh`, `+ Smart Full Auto`, `+ Guard`, `+ Potion`, `+ Confirm Result`).
-4. Atur urutan dengan tombol **Naik**, **Turun**, atau **Hapus**, lalu klik **Validasi dan Simpan**.
-5. Kamu juga bisa berpindah ke tab **Mode JSON** kapan saja untuk melihat atau mengedit kode JSON mentahnya.
+### Method B: Visual Preset Editor (No JSON Typing)
+1. In the **Workflow** tab, click **Buat Baru** (New) or select an existing preset and click **Edit Preset**.
+2. Fill in the header fields: Name, Account Owner, Quest URL, Supporter priority, Ougi, Speed Profile.
+3. Build your step sequence with the quick-add buttons (`+ Skill`, `+ Summon`, `+ Attack`, `+ Reload F5`, `+ Full Auto Refresh`, `+ Smart Full Auto`, `+ Guard`, `+ Potion`, `+ Confirm Result`).
+4. Reorder or remove steps with **Naik** (Up), **Turun** (Down), or **Hapus** (Delete), then click **Validasi dan Simpan**.
+5. Switch to the **Mode JSON** tab anytime to inspect or edit the raw JSON directly.
 
-### Cara C: Edit File JSON Langsung
-Semua preset berada di folder `templates/` dengan ekstensi `.json` (nama file hanya huruf kecil, angka, `-`, atau `_`). Setelah mengedit manual, validasi seluruh template dengan perintah:
+### Method C: Edit JSON Files Directly
+All presets live in `templates/` as `.json` files (filenames may only contain lowercase letters, numbers, `-`, or `_`). After manual edits, validate all templates with:
 
 ```powershell
 bun run workflow:validate
@@ -50,50 +52,50 @@ bun run workflow:validate
 
 ---
 
-## 2. Cara Mendapatkan URL Quest yang Benar
+## 2. How to Get the Right Quest URL
 
-- **Quest Solo / Guild War / Event / Trial**:
-  1. Masuk ke halaman **Select a Support Summon** di GBF (tepat sebelum masuk battle).
-  2. Salin alamat URL dari address bar browser, contohnya:
+- **Solo / Guild War / Event / Trial Quests**:
+  1. Navigate to the **Select a Support Summon** screen in GBF (right before starting the battle).
+  2. Copy the URL from your browser address bar, for example:
      `https://game.granbluefantasy.jp/#quest/supporter/980701/1/0/10116`
-  3. Tempel ke field `questUrl`.
-- **Raid Finder (Join Raid Orang Lain / Gold Bar Farm)**:
-  - Gunakan URL: `https://game.granbluefantasy.jp/#quest/assist`
-  - Lalu tambahkan `raidSlot` (`1`, `2`, `3`, atau `4` sesuai posisi slot filter di Finder tab).
+  3. Paste it into `questUrl`.
+- **Raid Finder (Joining Public Raids / Gold Bar Farming)**:
+  - Set `questUrl` to `https://game.granbluefantasy.jp/#quest/assist`.
+  - Set `raidSlot` to `1`, `2`, `3`, or `4` matching your Finder filter slot.
 
 ---
 
-## 3. Referensi Field Utama Preset (Header)
+## 3. Preset Header Field Reference
 
-| Field | Tipe | Wajib? | Keterangan |
+| Field | Type | Required? | Description |
 | :--- | :--- | :--- | :--- |
-| `name` | string | Ya | Nama tampilan preset di dashboard dan log |
-| `description` | string | Tidak | Catatan singkat rotasi agar mudah diingat |
-| `accountId` | string | Tidak | Membatasi preset hanya untuk akun tertentu (misal `"acc1"` atau `"acc2"`). Kosongkan agar bisa dipakai semua akun |
-| `mode` | `"combat"` \| `"assist"` \| `"routine"` | Tidak | Default `"combat"`. Gunakan `"assist"` untuk Raid Finder |
-| `questUrl` | string | Ya | URL Supporter quest atau `#quest/assist` |
-| `isSolo` | boolean | Tidak | `true` untuk quest solo/GW/Arcarum agar tidak menunggu honor guard multi-raid |
-| `supporterPriority` | string[] | Tidak | Daftar urutan summon yang dicari, misal `["Hades", "Bahamut"]`. Kosong `[]` berarti ambil supporter teratas yang tersedia |
-| `chargeAttack` | `"on"` \| `"off"` | Tidak | Mengatur tombol Ougi otomatis di awal battle (`"on"` = Auto Ougi, `"off"` = Hold Ougi) |
-| `speedProfile` | `"stealth"` \| `"fast"` \| `"turbo"` | Tidak | Profil kecepatan default untuk preset ini |
-| `autoElixir` | boolean | Tidak | Default `true`. Otomatis minum Half-Elixir saat AP kurang |
-| `autoBerry` | boolean | Tidak | Default `true`. Otomatis minum Soul Berry saat EP kurang (untuk raid) |
-| `humanMotor` | boolean | Tidak | Default `true`. Mengaktifkan gerakan mouse Bézier, acakan klik Gaussian, dan delay Log-Normal |
-| `stopOnCaptcha` | boolean | Tidak | Default `true`. Langsung berhenti dan kirim alarm jika layar CAPTCHA terdeteksi |
-| `raidSlot` | number (1-4) | Tidak | Nomor slot filter Raid Finder (khusus `#quest/assist`) |
-| `targetScore` | number | Tidak | Target honors minimum (misal `1500000` untuk Blue Chest PBHL) |
-| `exitIfHpPct` | number (0-100) | Tidak | Keluar otomatis jika HP boss sudah turun di bawah persentase ini (misal `12` di Seofon HL) |
-| `waves` | number | Tidak | Jumlah wave pada quest multi-wave (misal `2` untuk Shiny Slime Search) |
-| `defaultRuns` | number | Tidak | Jumlah run default jika dijalankan lewat CLI tanpa argumen |
-| `steps` | array | Ya | Daftar urutan aksi battle yang akan dijalankan |
+| `name` | string | Yes | Display name shown in the dashboard and logs |
+| `description` | string | No | Short summary of the rotation |
+| `accountId` | string | No | Restricts the preset to a specific account (e.g. `"acc1"` or `"acc2"`). Omit to allow all accounts |
+| `mode` | `"combat"` \| `"assist"` \| `"routine"` | No | Defaults to `"combat"`. Use `"assist"` for Raid Finder |
+| `questUrl` | string | Yes | Supporter quest URL or `#quest/assist` |
+| `isSolo` | boolean | No | Set `true` for solo/GW/Arcarum quests to bypass multi-raid honor guard |
+| `supporterPriority` | string[] | No | Preferred summon names in order, e.g. `["Hades", "Bahamut"]`. Empty `[]` picks the first available supporter |
+| `chargeAttack` | `"on"` \| `"off"` | No | Sets the Ougi toggle at battle start (`"on"` = Auto, `"off"` = Hold) |
+| `speedProfile` | `"stealth"` \| `"fast"` \| `"turbo"` | No | Default speed profile for this preset |
+| `autoElixir` | boolean | No | Defaults to `true`. Automatically uses Half-Elixirs when AP is low |
+| `autoBerry` | boolean | No | Defaults to `true`. Automatically uses Soul Berries when EP is low (raids) |
+| `humanMotor` | boolean | No | Defaults to `true`. Enables Bezier mouse movement, Gaussian click jitter, and Log-Normal delays |
+| `stopOnCaptcha` | boolean | No | Defaults to `true`. Halts immediately and alerts if a CAPTCHA screen appears |
+| `raidSlot` | number (1-4) | No | Finder tab filter slot (for `#quest/assist`) |
+| `targetScore` | number | No | Minimum target honors (e.g. `1500000` for PBHL Blue Chest) |
+| `exitIfHpPct` | number (0-100) | No | Exits combat early once boss HP drops to or below this percentage (e.g. `12` for Seofon HL) |
+| `waves` | number | No | Total waves in multi-wave quests (e.g. `2` for Shiny Slime Search) |
+| `defaultRuns` | number | No | Default run count when launched from CLI without a count argument |
+| `steps` | array | Yes | Ordered list of combat steps to execute |
 
 ---
 
-## 4. Referensi Lengkap Step Aksi (`steps`)
+## 4. Full Step Action Reference (`steps`)
 
-Setiap item di dalam `"steps": [ ... ]` dijalankan berurutan dari atas ke bawah. Jika boss sudah mati di tengah urutan (misal di Turn 2 dari rencana 3 Turn), engine otomatis berhenti menyerang dan langsung lanjut ke `confirm_result`.
+Items inside `"steps": [ ... ]` run sequentially from top to bottom. If the boss dies early (e.g. on Turn 2 of a 3-turn plan), the engine automatically skips remaining combat steps and proceeds to `confirm_result`.
 
-### `skill` (Skill Karakter)
+### `skill` (Character Skill)
 ```json
 {
   "code": "skill",
@@ -104,10 +106,10 @@ Setiap item di dalam `"steps": [ ... ]` dijalankan berurutan dari atas ke bawah.
   "waitForNetwork": "ability_result.json"
 }
 ```
-- `character`: posisi karakter frontline (`1` = MC, `2` = karakter 2, `3` = karakter 3, `4` = karakter 4).
-- `skill`: urutan skill karakter (`1` sampai `4`).
-- `targetCharacter` *(opsional)*: isi `1` sampai `4` jika skill meminta pilih target teman (misal buff single-target ke MC).
-- `ensureCast`: `true` agar bot memastikan skill benar-benar terkirim dan melakukan retry jika popup/drawer sempat terlewat.
+- `character`: frontline character slot (`1` = MC, `2` = char 2, `3` = char 3, `4` = char 4).
+- `skill`: skill slot (`1` to `4`).
+- `targetCharacter` *(optional)*: set `1` to `4` for single-target ally skills (e.g. targeting MC).
+- `ensureCast`: set `true` to verify the skill fired and retry if a drawer or popup blocked it.
 
 ### `summon` (Summon Slot 1-6)
 ```json
@@ -118,7 +120,7 @@ Setiap item di dalam `"steps": [ ... ]` dijalankan berurutan dari atas ke bawah.
   "waitForNetwork": "summon_result.json"
 }
 ```
-- `slot`: nomor posisi summon dari kiri ke kanan (`1` sampai `6`, dimana slot `1` adalah main summon, `2-5` sub summon, `6` supporter summon).
+- `slot`: summon slot from left to right (`1` to `6`: `1` = main, `2-5` = sub summons, `6` = supporter).
 
 ### `quick_call` (Quick Summon)
 ```json
@@ -128,7 +130,7 @@ Setiap item di dalam `"steps": [ ... ]` dijalankan berurutan dari atas ke bawah.
 }
 ```
 
-### `attack` & `reload` (Serang + Pindah Turn Cepat)
+### `attack` & `reload` (Attack + Fast Turn Advance)
 ```json
 {
   "code": "attack",
@@ -138,10 +140,10 @@ Setiap item di dalam `"steps": [ ... ]` dijalankan berurutan dari atas ke bawah.
   "code": "reload"
 }
 ```
-- Kombinasi `attack` diikuti `reload` (F5) memotong animasi serangan dan langsung membawa battle ke Turn berikutnya.
-- Jika tidak ingin reload, cukup pakai `wait_turn` setelah `attack`.
+- Pairing `attack` with `reload` (F5) cancels attack animations and advances directly to the next turn.
+- If you do not want to reload, use `wait_turn` after `attack` instead.
 
-### `auto` (Full Auto / Semi Auto Bawaan Game)
+### `auto` (In-Game Full Auto / Semi Auto)
 ```json
 {
   "code": "auto",
@@ -151,10 +153,10 @@ Setiap item di dalam `"steps": [ ... ]` dijalankan berurutan dari atas ke bawah.
   "timeoutMs": 600000
 }
 ```
-- Catatan penting: kode aksi resminya adalah `"auto"` (bukan `"full_auto"`).
-- `mode`: `"full"` (Full Auto) atau `"semi"` (Semi Auto).
-- `reloadAfterAttack`: jika `true`, bot memantau respons `normal_attack_result.json`, menunggu `delayAfterMs` (misal `400` ms), lalu otomatis F5 reload dan menyalakan Full Auto kembali sampai battle selesai.
-- `timeoutMs`: batas waktu tunggu maksimal battle dalam milidetik (`600000` = 10 menit).
+- Important: the canonical action code is `"auto"` (not `"full_auto"`).
+- `mode`: `"full"` (Full Auto) or `"semi"` (Semi Auto).
+- `reloadAfterAttack`: when `true`, the bot watches for `normal_attack_result.json`, waits `delayAfterMs` (e.g. `400` ms), reloads with F5, and re-enables Full Auto until the battle ends.
+- `timeoutMs`: max battle wait in milliseconds (`600000` = 10 minutes).
 
 ### `smart_full_auto` (Smart Full Auto + Auto Potion)
 ```json
@@ -174,22 +176,22 @@ Setiap item di dalam `"steps": [ ... ]` dijalankan berurutan dari atas ke bawah.
 }
 ```
 - `tacticalSkillsMode`:
-  - `"smart"`: pakai semua skill ready tiap turn dengan prioritas Field -> Debuff -> Buff -> Damage -> Heal.
-  - `"turn1_only"`: hanya pakai skill di Turn 1, turn selanjutnya langsung Attack + Reload.
-  - `"off"`: tanpa skill (hanya Quick Summon + Attack + Reload).
-- `quickSummon`: `true` untuk menekan Quick Summon di Turn 1 jika siap.
-- `healHpThreshold` (`0.75`) & `minHealHpThreshold` (`0.60`): batas HP untuk memakai **skill heal hijau gratis** milik karakter.
-- `autoPotion`: `true` (default) untuk mengaktifkan heal otomatis memakai **Blue Potion** & **Green Potion** setelah skill heal gratis dicek (tidak pernah memakai Full Elixir, dan otomatis skip jika terkena **Zombified** atau **Strong Armed**):
-  - `bluePotionHpThreshold`: default `0.50` (minum Blue Potion jika rata-rata HP frontline < 50% atau minimal 2 ally HP < 55%).
-  - `greenPotionHpThreshold`: default `0.45` (minum Green Potion tepat ke karakter dengan HP terendah jika HP < 45%).
-- `characters` *(opsional)*: batasi karakter mana yang boleh memakai skill, contoh `[1, 2]` (hanya MC dan karakter 2).
+  - `"smart"`: casts ready skills each turn in Field -> Debuff -> Buff -> Damage -> Heal priority.
+  - `"turn1_only"`: casts skills on Turn 1 only, then Attack + Reload on later turns.
+  - `"off"`: skips skills (Quick Summon + Attack + Reload only).
+- `quickSummon`: `true` to trigger Quick Summon on Turn 1 when ready.
+- `healHpThreshold` (`0.75`) & `minHealHpThreshold` (`0.60`): HP thresholds for casting free character green heal skills.
+- `autoPotion`: defaults to `true` to use **Blue Potion** and **Green Potion** automatically after checking free heal skills (never uses Full Elixir, and automatically skips when **Zombified** or **Strong Armed** is active):
+  - `bluePotionHpThreshold`: default `0.50` (uses Blue Potion if average frontline HP < 50% or at least 2 allies are below 55%).
+  - `greenPotionHpThreshold`: default `0.45` (uses Green Potion on the lowest-HP ally if below 45%).
+- `characters` *(optional)*: restrict skill casting to specific slots, e.g. `[1, 2]`.
 
 ### `guard` (Guard All)
 ```json
 { "code": "guard" }
 ```
 
-### `heal` (Minum Potion di Step Tertentu)
+### `heal` (Use Potion at a Specific Step)
 ```json
 {
   "code": "heal",
@@ -197,15 +199,15 @@ Setiap item di dalam `"steps": [ ... ]` dijalankan berurutan dari atas ke bawah.
   "optional": true
 }
 ```
-- `potionType`: `"green"` (1 karakter, otomatis pilih HP terendah atau atur `"targetCharacter": 1-4`), `"blue"` (semua karakter), atau `"elixir"`.
+- `potionType`: `"green"` (single ally; defaults to lowest HP or specify `"targetCharacter": 1-4`), `"blue"` (all allies), or `"elixir"`.
 
-### `target_enemy` (Ganti Target Musuh)
+### `target_enemy` (Switch Enemy Target)
 ```json
 { "code": "target_enemy", "enemyIndex": 2 }
 ```
-- `enemyIndex`: `1` (atas), `2` (tengah), atau `3` (bawah).
+- `enemyIndex`: `1` (top), `2` (middle), or `3` (bottom).
 
-### `repeat` & `exit_if_score` (Pengulangan & Berhenti di Target Honors)
+### `repeat` & `exit_if_score` (Loop & Honors Target Exit)
 ```json
 {
   "code": "repeat",
@@ -219,22 +221,22 @@ Setiap item di dalam `"steps": [ ... ]` dijalankan berurutan dari atas ke bawah.
 ```
 
 ### `wait`, `wait_random`, `wait_wave`, `confirm_result`
-- `{ "code": "wait", "ms": 800 }`: jeda tetap dalam milidetik.
-- `{ "code": "wait_random", "minMs": 500, "maxMs": 1200 }`: jeda acak.
-- `{ "code": "wait_wave", "wave": 2 }`: menunggu masuk Wave 2 pada quest multi-wave.
-- `{ "code": "confirm_result" }`: konfirmasi layar result, catat honors/drop, lalu tutup 1 siklus loop.
+- `{ "code": "wait", "ms": 800 }`: fixed wait in milliseconds.
+- `{ "code": "wait_random", "minMs": 500, "maxMs": 1200 }`: randomized delay.
+- `{ "code": "wait_wave", "wave": 2 }`: waits for Wave 2 in multi-wave quests.
+- `{ "code": "confirm_result" }`: confirms the result screen, logs honors/drops, and finishes the loop iteration.
 
-### Parameter Tambahan yang Berlaku di Semua Step
-- `"optional": true`: jika step ini gagal (misal skill masih cooldown), run tidak dihentikan dan lanjut ke step berikutnya.
-- `"delayAfterMs": 300`: jeda tambahan setelah step selesai.
-- `"retries": 2`: jumlah percobaan ulang jika step gagal.
+### Common Step Modifiers
+- `"optional": true`: if the step fails (e.g. skill on cooldown), continue instead of aborting the run.
+- `"delayAfterMs": 300`: extra pause after the step finishes.
+- `"retries": 2`: retry count on failure.
 
 ---
 
-## 5. Contoh Preset Siap Pakai
+## 5. Ready-to-Use Preset Examples
 
-### Contoh 1: 1-Turn Burst (Meat / NM90 / NM95)
-Cocok untuk clear 1 turn super cepat (Skill -> Quick Summon -> Attack -> Reload -> Result):
+### Example 1: 1-Turn Burst (Meat / NM90 / NM95)
+Fast 1-turn clear (Quick Summon -> Skills -> Attack -> Reload -> Result):
 
 ```json
 {
@@ -259,13 +261,13 @@ Cocok untuk clear 1 turn super cepat (Skill -> Quick Summon -> Attack -> Reload 
 }
 ```
 
-### Contoh 2: Rotasi Manual 2-3 Turn (Per Turn + Target Skill + Guard)
-Contoh rotasi manual bertahap dari Turn 1 ke Turn 2 (pakai skill target teman & Guard) lalu Turn 3:
+### Example 2: 2-3 Turn Manual Rotation (Per Turn + Targeted Skill + Guard)
+Step-by-step manual rotation across 3 turns with targeted ally buff and Guard:
 
 ```json
 {
-  "name": "Rotasi Manual 3 Turn",
-  "description": "T1: C4S1 + Summon 2 + Attack | T2: C2S1 ke MC + Guard + Attack | T3: Quick Call + Attack",
+  "name": "Manual 3-Turn Rotation",
+  "description": "T1: C4S1 + Summon 2 + Attack | T2: C2S1 on MC + Guard + Attack | T3: Quick Call + Attack",
   "accountId": "acc2",
   "mode": "combat",
   "questUrl": "https://game.granbluefantasy.jp/#quest/supporter/980701/1/0/10116",
@@ -278,28 +280,28 @@ Contoh rotasi manual bertahap dari Turn 1 ke Turn 2 (pakai skill target teman & 
     { "code": "skill", "name": "T1: C4S1", "character": 4, "skill": 1, "ensureCast": true, "waitForNetwork": "ability_result.json" },
     { "code": "summon", "name": "T1: Summon Slot 2", "slot": 2, "ensureCast": true, "waitForNetwork": "summon_result.json" },
     { "code": "attack", "name": "T1: Attack", "waitForNetwork": "normal_attack_result.json" },
-    { "code": "reload", "name": "T1: F5 ke Turn 2" },
+    { "code": "reload", "name": "T1: F5 to Turn 2" },
 
     { "code": "skill", "name": "T2: C2S1 target MC", "character": 2, "skill": 1, "targetCharacter": 1, "ensureCast": true, "waitForNetwork": "ability_result.json" },
     { "code": "guard", "name": "T2: Guard All" },
     { "code": "attack", "name": "T2: Attack", "waitForNetwork": "normal_attack_result.json" },
-    { "code": "reload", "name": "T2: F5 ke Turn 3" },
+    { "code": "reload", "name": "T2: F5 to Turn 3" },
 
     { "code": "quick_call", "name": "T3: Quick Summon", "waitForNetwork": "summon_result.json" },
     { "code": "attack", "name": "T3: Attack", "waitForNetwork": "normal_attack_result.json" },
-    { "code": "reload", "name": "T3: F5 selesai" },
+    { "code": "reload", "name": "T3: F5 finish" },
     { "code": "confirm_result" }
   ]
 }
 ```
 
-### Contoh 3: Opening Manual lalu Full Auto + Refresh (NM150 / NM200)
-Menekan setup penting di Turn 1 (misal Nier/Death swap), lalu menyerahkan sisa battle ke Full Auto bawaan game yang otomatis F5 tiap selesai Attack:
+### Example 3: Manual Opening then Full Auto + Refresh (NM150 / NM200)
+Runs Turn 1 setup (e.g. Nier/Death swap), then hands over the rest of the fight to in-game Full Auto with automatic F5 after every attack:
 
 ```json
 {
-  "name": "GW NM150 - Setup T1 + FA Refresh",
-  "description": "C4S1 -> Death (Slot 2) -> Full Auto dengan F5 otomatis tiap attack",
+  "name": "GW NM150 - T1 Setup + FA Refresh",
+  "description": "C4S1 -> Death (Slot 2) -> Full Auto with auto F5 after each attack",
   "accountId": "acc2",
   "mode": "combat",
   "questUrl": "https://game.granbluefantasy.jp/#quest/supporter/980701/1/0/10116",
@@ -322,8 +324,8 @@ Menekan setup penting di Turn 1 (misal Nier/Death swap), lalu menyerahkan sisa b
 }
 ```
 
-### Contoh 4: Smart Full Auto + Auto Green/Blue Potion
-Tidak perlu menyusun urutan skill manual; bot membaca skill yang siap pakai, menekan Quick Summon T1, otomatis minum Blue/Green Potion jika HP kritis, dan F5 tiap turn:
+### Example 4: Smart Full Auto + Auto Green/Blue Potion
+Reads ready skills automatically, invokes Turn 1 Quick Summon, drinks Blue/Green Potions when HP drops below threshold, and reloads each turn:
 
 ```json
 {
@@ -351,8 +353,8 @@ Tidak perlu menyusun urutan skill manual; bot membaca skill yang siap pakai, men
 }
 ```
 
-### Contoh 5: Raid Finder / Gold Bar Farm dengan Target Honors
-Masuk raid lewat Finder (`#quest/assist`), burst sampai mencapai target honors Blue Chest, lalu langsung keluar cari raid berikutnya:
+### Example 5: Raid Finder / Gold Bar Farm with Target Honors
+Joins raids from Finder (`#quest/assist`), bursts until Blue Chest target honors are reached, then exits for the next raid:
 
 ```json
 {
@@ -386,12 +388,12 @@ Masuk raid lewat Finder (`#quest/assist`), burst sampai mencapai target honors B
 }
 ```
 
-### Contoh 6: Quest Multi-Wave (2 Wave)
-Misalnya untuk Shiny Slime Search atau quest 2-3 wave menggunakan `wait_wave`:
+### Example 6: Multi-Wave Quest (2 Waves)
+Useful for Shiny Slime Search or 2-3 wave quests using `wait_wave`:
 
 ```json
 {
-  "name": "Slime 2 Wave Cepat",
+  "name": "Fast 2-Wave Slime",
   "mode": "combat",
   "questUrl": "https://game.granbluefantasy.jp/#quest/supporter/400181/4",
   "isSolo": true,
@@ -400,9 +402,9 @@ Misalnya untuk Shiny Slime Search atau quest 2-3 wave menggunakan `wait_wave`:
   "autoElixir": true,
   "speedProfile": "fast",
   "steps": [
-    { "code": "skill", "name": "Wave 1: Nuke MC S1", "character": 1, "skill": 1, "ensureCast": true, "waitForNetwork": "ability_result.json" },
+    { "code": "skill", "name": "Wave 1: MC S1 Nuke", "character": 1, "skill": 1, "ensureCast": true, "waitForNetwork": "ability_result.json" },
     { "code": "wait_wave", "wave": 2 },
-    { "code": "skill", "name": "Wave 2: Nuke MC S2", "character": 1, "skill": 2, "ensureCast": true, "waitForNetwork": "ability_result.json" },
+    { "code": "skill", "name": "Wave 2: MC S2 Nuke", "character": 1, "skill": 2, "ensureCast": true, "waitForNetwork": "ability_result.json" },
     { "code": "confirm_result" }
   ]
 }
@@ -410,31 +412,31 @@ Misalnya untuk Shiny Slime Search atau quest 2-3 wave menggunakan `wait_wave`:
 
 ---
 
-## 6. Pengaturan Ritme Klik, Statistik, dan Heatmap
+## 6. Click Rhythm, Statistics, and Heatmap
 
-Di tab **Kecepatan** dan tab **Statistik & Peta** pada dashboard:
+In the **Speed** (`Kecepatan`) and **Stats & Map** (`Statistik & Peta`) tabs:
 
 - **Speed Profile**:
-  - `stealth`: jeda antar klik dan antar run paling santai (1,8 - 8,8 detik antar run + micro-break 7,5 - 22 detik).
-  - `fast`: seimbang untuk farming harian dan Guild War (0,95 - 4,2 detik antar run + micro-break 4,5 - 13,5 detik).
-  - `turbo`: jeda paling singkat untuk speed-farming.
+  - `stealth`: slowest, most relaxed pacing (1.8 - 8.8s between runs plus 7.5 - 22s micro-breaks).
+  - `fast`: balanced for daily farming and Guild War (0.95 - 4.2s between runs plus 4.5 - 13.5s micro-breaks).
+  - `turbo`: minimal delays for speed-farming.
 - **Execution Mode**:
-  - `hybrid` *(disarankan)*: menggerakkan kursor melengkung (Cubic Bézier) ke koordinat acak Gaussian di dalam tombol dengan durasi tahan klik alami.
-  - `dom`: tap DOM langsung tanpa gerakan mouse virtual.
-- **Mode Hemat CPU/RAM**: khusus mode Headless, memangkas sprite animasi battle & membatasi cat canvas ke 1 FPS sambil menjaga tombol dan CAPTCHA tetap jelas (menghemat RAM/VGA saat menjalankan 2 akun bersamaan).
-- **Peta Persebaran Klik Mouse**:
-  - **Peta Layar GBF**: titik putih/biru muda menandakan klik mouse virtual (`Hybrid`), sedangkan titik ungu menandakan tap DOM (`DOM`).
-  - **Sebaran Relatif ke Tengah Tombol**: memetakan jarak acak `(dx, dy)` dari pusat tombol. Titik yang menyebar melingkar membuktikan klik tidak menekan 1 piksel mati berulang kali.
+  - `hybrid` *(recommended)*: moves the cursor along a Cubic Bezier curve to a Gaussian-sampled point inside the target button with natural press hold times.
+  - `dom`: direct DOM tap without virtual mouse movement.
+- **CPU/RAM Saver Mode**: Headless-only option that trims battle sprite animations and caps canvas painting to 1 FPS while keeping buttons and CAPTCHAs crisp (saves RAM/GPU when running multiple accounts).
+- **Mouse Click Heatmap**:
+  - **GBF Screen Map**: white/light-cyan dots represent virtual mouse clicks (`Hybrid`), while violet dots represent DOM taps (`DOM`).
+  - **Button-Center Offset Spread**: plots `(dx, dy)` relative to each button's center. A circular scatter confirms clicks are randomized rather than hitting a single static pixel.
 
 ---
 
-## 7. Troubleshooting Cepat
+## 7. Quick Troubleshooting
 
-- **Error validasi saat menyimpan preset**: pastikan `questUrl` diawali `https://game.granbluefantasy.jp/...`, `character` & `skill` di rentang `1-4`, `slot` summon di rentang `1-6`, dan gunakan `"code": "auto"` (bukan `"full_auto"`).
-- **Port CDP bentrok di Windows**: hindari port `9222` (sering dipakai Edge WebView2). Pakai `9225`, `9226`, dst di `accounts.config.json`.
-- **Sesi login habis / minta login ulang**: jalankan ulang `bun run account:setup acc1 --windowed` (atau `acc2`), login sampai `#mypage`, lalu tutup.
-- **Tutup Chrome bot untuk bebaskan RAM**: gunakan tombol **Tutup Chrome Bot (Bebaskan RAM)** di tab Workflow (hanya menutup Chrome milik akun tersebut, tidak mengganggu browser utama kamu).
-- **Cara menarik update dari repo asli (`upstream`) nanti**:
+- **Preset validation error on save**: ensure `questUrl` starts with `https://game.granbluefantasy.jp/...`, `character` and `skill` are `1-4`, `slot` is `1-6`, and use `"code": "auto"` (not `"full_auto"`).
+- **Windows CDP port conflict**: avoid `9222` (often held by Edge WebView2). Use `9225`, `9226`, etc. in `accounts.config.json`.
+- **Expired session / login prompt**: re-run `bun run account:setup acc1 --windowed` (or `acc2`), log in until `#mypage`, then close.
+- **Free RAM from idle Chrome**: click **Tutup Chrome Bot (Bebaskan RAM)** in the Workflow tab (closes only that account's bot Chrome, leaving your personal browser untouched).
+- **Pulling future updates from `upstream`**:
   ```powershell
   git fetch upstream
   git merge upstream/main
