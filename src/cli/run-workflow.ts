@@ -283,6 +283,9 @@ async function main() {
   console.log(`[WorkflowRunner] ✅ Verified In-Game Identity: Player "${profile.name}" (Rank ${profile.rank} | ID: ${profile.id})\n`);
 
   const sentinel = new SentinelWatchdog(page);
+  if (!process.env.GBF_TEMPLATE_ID && targetTemplateName) {
+    process.env.GBF_TEMPLATE_ID = targetTemplateName;
+  }
 
   const engine = new UniversalWorkflowEngine(page, sentinel, template, account.id);
   await engine.ensureViewportAndMobile();

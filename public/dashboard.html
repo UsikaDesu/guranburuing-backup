@@ -168,7 +168,7 @@
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 10px 16px;
+      gap: 8px 12px;
     }
 
     .brand {
@@ -180,27 +180,38 @@
 
     .brand h1 {
       margin: 0;
-      font-size: clamp(1.08rem, 1.6vw, 1.28rem);
+      font-size: clamp(1.05rem, 1.5vw, 1.24rem);
       font-weight: 700;
       letter-spacing: -0.02em;
     }
 
     .brand-sub {
+      display: none;
       font-size: 0.82rem;
       color: var(--text-secondary);
+    }
+
+    @media (min-width: 1520px) {
+      .brand-sub {
+        display: inline;
+      }
     }
 
     .topbar-nav {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 8px;
+      gap: 6px;
     }
 
     .btn-compact {
-      min-height: 38px;
-      padding: 6px 12px;
-      font-size: 0.84rem;
+      min-height: 36px;
+      padding: 5px 10px;
+      font-size: 0.8125rem;
+    }
+
+    #btn-theme-toggle {
+      min-width: 106px;
     }
 
     /* Always-Visible Multi-Account Switcher Strip */
@@ -1269,6 +1280,758 @@
       font-size: 0.86rem;
     }
 
+    /* Topbar View Switcher */
+    .view-switcher {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+    }
+
+    .view-tab-btn {
+      min-height: 34px;
+      padding: 5px 14px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 0.84rem;
+      font-weight: 600;
+      transition: background-color 150ms var(--ease-fluid), color 150ms var(--ease-fluid), border-color 150ms var(--ease-fluid);
+    }
+
+    .view-tab-btn:hover {
+      color: var(--text-primary);
+      background: var(--bg-subtle);
+    }
+
+    .view-tab-btn[aria-selected="true"] {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      border-color: var(--border-subtle);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    }
+
+    /* Live KPI Strip (Right Column in Kontrol & Live) */
+    .kpi-strip-panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-card);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    @media (min-width: 1260px) {
+      .kpi-strip {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+    }
+
+    .kpi-card {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-subtle);
+      border-left: 3px solid var(--accent);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .kpi-card.kpi-success {
+      border-left-color: var(--success-border);
+    }
+
+    .kpi-card.kpi-warn {
+      border-left-color: var(--warn-border);
+    }
+
+    .kpi-label {
+      font-size: 0.74rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .kpi-val {
+      font-size: 1.18rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.25;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .kpi-sub {
+      font-size: 0.76rem;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .kpi-sparkline-bar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 12px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      flex-wrap: wrap;
+    }
+
+    .kpi-sparkline-label {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .kpi-sparkline-wrap {
+      flex: 1 1 180px;
+      min-width: 120px;
+      height: 36px;
+      position: relative;
+    }
+
+    .kpi-sparkline-canvas {
+      display: block;
+      width: 100%;
+      height: 36px;
+    }
+
+    /* Full-Width Executive Analytics View */
+    .analytics-shell {
+      max-width: 1480px;
+      margin: 0 auto;
+      padding: 14px 16px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    @media (min-width: 680px) {
+      .analytics-shell {
+        padding: 16px 20px 32px;
+        gap: 18px;
+      }
+    }
+
+    @media (min-width: 1080px) {
+      .analytics-shell {
+        padding: 18px 24px 36px;
+        gap: 20px;
+      }
+    }
+
+    .analytics-header-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-card);
+      padding: 14px 18px;
+    }
+
+    .analytics-header-bar h2 {
+      margin: 0;
+      font-size: 1.15rem;
+      font-weight: 700;
+    }
+
+    .analytics-kpi-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px;
+    }
+
+    @media (min-width: 640px) {
+      .analytics-kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (min-width: 1120px) {
+      .analytics-kpi-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+    }
+
+    .hero-kpi {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-top: 3px solid var(--accent);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-card);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .hero-kpi.tone-success {
+      border-top-color: var(--success-border);
+    }
+
+    .hero-kpi.tone-warn {
+      border-top-color: var(--warn-border);
+    }
+
+    .hero-kpi-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .hero-kpi-val {
+      font-size: 1.55rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.2;
+    }
+
+    .hero-kpi-sub {
+      font-size: 0.8125rem;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .analytics-row-primary {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 16px;
+    }
+
+    @media (min-width: 1040px) {
+      .analytics-row-primary {
+        grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+      }
+    }
+
+    .analytics-row-secondary {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 16px;
+    }
+
+    @media (min-width: 760px) {
+      .analytics-row-secondary {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (min-width: 1180px) {
+      .analytics-row-secondary {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+    }
+
+    .chart-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-card);
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .chart-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .chart-card-head h3 {
+      margin: 0;
+      font-size: 0.98rem;
+      font-weight: 700;
+    }
+
+    .chart-canvas-wrap {
+      position: relative;
+      width: 100%;
+      min-width: 0;
+    }
+
+    .chart-canvas {
+      display: block;
+      width: 100%;
+      cursor: crosshair;
+    }
+
+    .chart-divider {
+      border: 0;
+      border-top: 1px solid var(--border-subtle);
+      margin: 2px 0;
+    }
+
+    .chart-sub-title {
+      font-size: 0.84rem;
+      font-weight: 700;
+      color: var(--text-primary);
+      margin: 0 0 8px;
+    }
+
+    .donut-wrap {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .donut-legend {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      flex: 1 1 150px;
+      min-width: 0;
+    }
+
+    .donut-legend-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.82rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .donut-legend-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .donut-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+
+    .hbar-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .hbar-item {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-subtle);
+      min-width: 0;
+    }
+
+    .hbar-item.clickable {
+      cursor: pointer;
+      text-align: left;
+      font: inherit;
+      color: inherit;
+      width: 100%;
+      transition: border-color 140ms var(--ease-fluid), background-color 140ms var(--ease-fluid);
+    }
+
+    .hbar-item.clickable:hover {
+      border-color: var(--border-strong);
+      background: var(--bg-inset);
+    }
+
+    .hbar-item.active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .hbar-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.82rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .hbar-name {
+      font-weight: 700;
+      color: var(--text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .hbar-val {
+      color: var(--text-secondary);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .hbar-track {
+      width: 100%;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--bg-inset);
+      overflow: hidden;
+    }
+
+    .hbar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--accent);
+      transition: width 220ms var(--ease-fluid);
+    }
+
+    .hbar-fill.tone-success {
+      background: var(--success-border);
+    }
+
+    .chart-tooltip {
+      position: fixed;
+      z-index: 960;
+      pointer-events: none;
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      box-shadow: var(--shadow-float);
+      padding: 8px 11px;
+      font-size: 0.8rem;
+      line-height: 1.4;
+      font-variant-numeric: tabular-nums;
+      max-width: 260px;
+    }
+
+    .chart-tooltip-title {
+      font-weight: 700;
+      margin-bottom: 2px;
+    }
+
+    /* Topbar Live Clock Pill */
+    .clock-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 36px;
+      padding: 4px 11px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-inset);
+      color: var(--text-primary);
+      font-size: 0.8rem;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .clock-pill.warn {
+      background: var(--warn-bg);
+      color: var(--warn-text);
+      border-color: var(--warn-border);
+    }
+
+    .clock-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--success-border);
+      flex-shrink: 0;
+    }
+
+    /* Calendar Scheduler View */
+    .calendar-shell {
+      max-width: 1480px;
+      margin: 0 auto;
+      padding: 14px 16px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    @media (min-width: 680px) {
+      .calendar-shell {
+        padding: 16px 20px 32px;
+        gap: 18px;
+      }
+    }
+
+    @media (min-width: 1080px) {
+      .calendar-shell {
+        padding: 18px 24px 36px;
+        gap: 20px;
+      }
+    }
+
+    .calendar-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    @media (min-width: 1040px) {
+      .calendar-layout {
+        grid-template-columns: minmax(0, 1.45fr) minmax(350px, 430px);
+        gap: 20px;
+      }
+    }
+
+    .cal-col-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-width: 0;
+    }
+
+    .cal-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+
+    .cal-month-nav {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .cal-month-title {
+      font-size: 1.05rem;
+      font-weight: 700;
+      min-width: 150px;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .cal-weekdays {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+
+    .cal-weekday {
+      text-align: center;
+      font-size: 0.76rem;
+      font-weight: 700;
+      color: var(--text-secondary);
+      text-transform: uppercase;
+      padding: 4px 0;
+    }
+
+    .cal-grid {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .cal-cell {
+      min-height: 86px;
+      padding: 6px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      text-align: left;
+      font: inherit;
+      cursor: pointer;
+      min-width: 0;
+      transition: border-color 140ms var(--ease-fluid), background-color 140ms var(--ease-fluid);
+    }
+
+    .cal-cell:hover {
+      border-color: var(--border-strong);
+      background: var(--bg-inset);
+    }
+
+    .cal-cell.is-outside {
+      opacity: 0.45;
+    }
+
+    .cal-cell.is-today {
+      border-color: var(--accent);
+      box-shadow: inset 0 0 0 1px var(--accent);
+    }
+
+    .cal-cell.is-selected {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+    }
+
+    .cal-cell-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+    }
+
+    .cal-day-num {
+      font-size: 0.82rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .cal-today-tag {
+      font-size: 0.65rem;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: var(--accent-text);
+    }
+
+    .cal-chips {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+
+    .cal-chip {
+      font-size: 0.69rem;
+      font-weight: 600;
+      padding: 2px 5px;
+      border-radius: 4px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .cal-chip.disabled {
+      opacity: 0.55;
+      text-decoration: line-through;
+    }
+
+    .cal-chip.done {
+      background: var(--success-bg);
+      color: var(--success-text);
+      border-color: var(--success-border);
+    }
+
+    .cal-more-chip {
+      font-size: 0.68rem;
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+
+    .day-pills {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 4px;
+    }
+
+    .day-pill {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      padding: 6px 2px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-subtle);
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .day-pill input {
+      margin: 0;
+      accent-color: var(--accent);
+    }
+
+    .cal-quick-ranges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+
+    .cal-rule-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .cal-rule-card {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .cal-rule-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .cal-rule-title {
+      font-weight: 700;
+      font-size: 0.9rem;
+      color: var(--text-primary);
+    }
+
+    .cal-rule-meta {
+      font-size: 0.8rem;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.45;
+    }
+
     footer {
       max-width: 1480px;
       margin: 4px auto 24px;
@@ -1291,7 +2054,13 @@
         <h1>GBF Control Panel</h1>
         <span class="brand-sub">Multi-akun lokal, Live Preview, dan statistik</span>
       </div>
+      <div class="view-switcher" role="tablist" aria-label="Tampilan utama dashboard">
+        <button type="button" class="view-tab-btn" id="view-tab-ops" role="tab" aria-selected="true" aria-controls="main-content" data-view="ops">Kontrol &amp; Live</button>
+        <button type="button" class="view-tab-btn" id="view-tab-calendar" role="tab" aria-selected="false" aria-controls="calendar-view" data-view="calendar" tabindex="-1">Kalender</button>
+        <button type="button" class="view-tab-btn" id="view-tab-analytics" role="tab" aria-selected="false" aria-controls="analytics-view" data-view="analytics" tabindex="-1">Analitik &amp; Grafik</button>
+      </div>
       <nav class="topbar-nav" aria-label="Pengaturan cepat dashboard">
+        <span id="topbar-clock-pill" class="clock-pill" title="Jam sistem lokal terverifikasi oleh server"><span class="clock-dot" aria-hidden="true"></span><span id="topbar-clock-text">Memeriksa jam...</span></span>
         <button type="button" class="btn btn-compact" id="btn-sound-toggle" aria-pressed="true">Suara: ON</button>
         <button type="button" class="btn btn-compact" id="btn-notif-toggle" aria-pressed="false">Notif Desktop: OFF</button>
         <button type="button" class="btn btn-compact" id="btn-test-sound">Tes Suara</button>
@@ -1442,6 +2211,14 @@
           </div>
         </form>
 
+        <div id="resume-checkpoint-banner" class="notice warn hidden" role="status" aria-live="polite">
+          <div id="resume-checkpoint-text"></div>
+          <div class="btn-group" style="margin-top: 8px;">
+            <button type="button" class="btn btn-primary btn-compact" id="btn-resume-checkpoint">Lanjutkan Sesi Terakhir</button>
+            <button type="button" class="btn btn-compact" id="btn-dismiss-checkpoint">Abaikan</button>
+          </div>
+        </div>
+
         <div id="runner-notice" class="notice hidden" role="status" aria-live="polite"></div>
       </section>
 
@@ -1533,7 +2310,10 @@
       <section id="stats-section" class="panel" aria-labelledby="stats-heading">
         <div class="panel-header">
           <h2 id="stats-heading">Statistik Akun</h2>
-          <button type="button" class="btn" id="btn-reset-stats">Reset</button>
+          <div class="btn-group">
+            <button type="button" class="btn btn-compact btn-primary" id="btn-open-analytics-view">Buka Grafik Lengkap</button>
+            <button type="button" class="btn btn-compact" id="btn-reset-stats">Reset</button>
+          </div>
         </div>
 
         <div class="stats-grid" aria-label="Statistik penggunaan bot dan frekuensi CAPTCHA">
@@ -1631,8 +2411,40 @@
       </div>
     </div>
 
-    <!-- Right Column: Live Preview, Monitor & Log Output -->
+    <!-- Right Column: Live KPI Strip, Live Preview, Monitor & Log Output -->
     <div class="monitor-stack">
+      <section class="kpi-strip-panel" aria-label="Ringkasan performa cepat">
+        <div class="kpi-strip">
+          <div class="kpi-card">
+            <span class="kpi-label">Run Hari Ini</span>
+            <span class="kpi-val" id="kpi-today-runs">0 run</span>
+            <span class="kpi-sub" id="kpi-today-sub">0 run/jam estimasi</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Rata-rata Clear</span>
+            <span class="kpi-val" id="kpi-avg-clear">-</span>
+            <span class="kpi-sub" id="kpi-avg-clear-sub">Tercepat: -</span>
+          </div>
+          <div class="kpi-card kpi-success">
+            <span class="kpi-label">Tingkat Sukses</span>
+            <span class="kpi-val" id="kpi-win-rate">-</span>
+            <span class="kpi-sub" id="kpi-win-rate-sub">Aktif hari ini: 0m</span>
+          </div>
+          <div class="kpi-card kpi-warn">
+            <span class="kpi-label">Streak Aman</span>
+            <span class="kpi-val" id="kpi-safe-streak">0 run</span>
+            <span class="kpi-sub" id="kpi-safe-streak-sub">0 CAPTCHA tercatat</span>
+          </div>
+        </div>
+        <div class="kpi-sparkline-bar">
+          <span class="kpi-sparkline-label">Tren Clear Terakhir</span>
+          <div class="kpi-sparkline-wrap">
+            <canvas id="kpi-sparkline-canvas" class="kpi-sparkline-canvas" height="36" role="img" aria-label="Grafik mini tren durasi clear terakhir"></canvas>
+          </div>
+          <button type="button" class="btn btn-compact" id="btn-kpi-open-analytics">Grafik Lengkap</button>
+        </div>
+      </section>
+
       <section id="preview-section" class="panel" aria-labelledby="preview-heading">
         <div class="panel-header preview-header">
           <div class="preview-header-left">
@@ -1742,6 +2554,302 @@
       </section>
     </div>
   </main>
+
+  <!-- Recurring Calendar Scheduler View -->
+  <section id="calendar-view" class="calendar-shell hidden" aria-labelledby="calendar-heading">
+    <div class="analytics-header-bar">
+      <div>
+        <h2 id="calendar-heading">Kalender Penjadwalan Bot</h2>
+        <p class="panel-desc" id="cal-clock-banner" style="margin: 2px 0 0;">Memverifikasi jam dan tanggal sistem...</p>
+      </div>
+      <div class="btn-group">
+        <button type="button" class="btn btn-compact" id="btn-cal-sync-clock">Cek Jam &amp; Sinkron</button>
+        <button type="button" class="btn btn-compact btn-primary" id="btn-cal-back-ops">Kembali ke Kontrol</button>
+      </div>
+    </div>
+
+    <div class="calendar-layout">
+      <div class="cal-col-stack">
+        <section class="panel" aria-label="Kalender bulanan jadwal bot">
+          <div class="cal-toolbar">
+            <div class="cal-month-nav">
+              <button type="button" class="btn btn-compact" id="btn-cal-prev" aria-label="Bulan sebelumnya">&lt;</button>
+              <span class="cal-month-title" id="cal-month-title">-</span>
+              <button type="button" class="btn btn-compact" id="btn-cal-next" aria-label="Bulan berikutnya">&gt;</button>
+              <button type="button" class="btn btn-compact" id="btn-cal-today">Hari Ini</button>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn btn-compact btn-primary" id="btn-cal-filter-all" aria-pressed="true">Semua Akun</button>
+              <button type="button" class="btn btn-compact" id="btn-cal-filter-selected" aria-pressed="false">Akun Aktif Saja</button>
+            </div>
+          </div>
+
+          <div class="cal-weekdays" aria-hidden="true">
+            <div class="cal-weekday">Sen</div>
+            <div class="cal-weekday">Sel</div>
+            <div class="cal-weekday">Rab</div>
+            <div class="cal-weekday">Kam</div>
+            <div class="cal-weekday">Jum</div>
+            <div class="cal-weekday">Sab</div>
+            <div class="cal-weekday">Min</div>
+          </div>
+          <div id="cal-grid" class="cal-grid" role="grid" aria-label="Tanggal kalender"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="cal-selected-date-title">
+          <div class="panel-header">
+            <h2 id="cal-selected-date-title">Jadwal Tanggal Dipilih</h2>
+            <span class="status-tag" id="cal-rules-count-badge">0 aturan</span>
+          </div>
+          <div id="cal-day-rules-list" class="cal-rule-list"></div>
+          <hr class="chart-divider" style="margin: 14px 0;">
+          <h3 class="chart-sub-title">Semua Jadwal Kalender Tersimpan</h3>
+          <div id="cal-all-rules-list" class="cal-rule-list"></div>
+        </section>
+      </div>
+
+      <section class="panel" aria-labelledby="cal-form-heading">
+        <div class="panel-header">
+          <h2 id="cal-form-heading">Buat Jadwal Berulang</h2>
+        </div>
+        <p class="panel-desc">
+          Atur rentang tanggal (harian, mingguan, atau 1 bulan penuh) beserta jam mulai dan jam selesai. Bot otomatis berhenti setelah durasi jendela berakhir.
+        </p>
+
+        <form id="cal-create-form">
+          <div class="field-row">
+            <div class="field">
+              <label for="cal-account-select">Akun</label>
+              <select id="cal-account-select" required></select>
+            </div>
+            <div class="field">
+              <label for="cal-kind-select">Jenis Tugas</label>
+              <select id="cal-kind-select">
+                <option value="workflow">Workflow Preset</option>
+                <option value="daily">Daily Pro Skip</option>
+                <option value="daily-host">Daily Host</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field" id="cal-template-wrap">
+            <label for="cal-template-select">Template Workflow</label>
+            <select id="cal-template-select"></select>
+          </div>
+
+          <div class="field">
+            <label for="cal-label-input">Nama / Catatan Jadwal (opsional)</label>
+            <input type="text" id="cal-label-input" placeholder="Misal: Grinding Malam NM150">
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="cal-start-time">Jam Mulai</label>
+              <input type="time" id="cal-start-time" value="17:00" required>
+            </div>
+            <div class="field">
+              <label for="cal-end-time">Jam Selesai</label>
+              <input type="time" id="cal-end-time" value="20:00" required>
+            </div>
+          </div>
+          <p class="field-hint" id="cal-duration-preview" style="margin: -6px 0 12px;">Durasi aktif per hari: 3 jam (180 menit)</p>
+
+          <label style="display: block; margin-bottom: 6px;">Preset Rentang Tanggal Cepat</label>
+          <div class="cal-quick-ranges">
+            <button type="button" class="ve-mini-btn" data-cal-range="1d">Hari Ini</button>
+            <button type="button" class="ve-mini-btn" data-cal-range="7d">1 Minggu</button>
+            <button type="button" class="ve-mini-btn" data-cal-range="14d">2 Minggu</button>
+            <button type="button" class="ve-mini-btn" data-cal-range="30d">1 Bulan (30h)</button>
+            <button type="button" class="ve-mini-btn" data-cal-range="month">Sampai Akhir Bulan</button>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="cal-start-date">Tanggal Mulai</label>
+              <input type="date" id="cal-start-date" required>
+            </div>
+            <div class="field">
+              <label for="cal-end-date">Tanggal Selesai</label>
+              <input type="date" id="cal-end-date" required>
+            </div>
+          </div>
+
+          <div class="field">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+              <label>Hari Aktif</label>
+              <div class="btn-group">
+                <button type="button" class="ve-mini-btn" data-cal-days="all">Semua</button>
+                <button type="button" class="ve-mini-btn" data-cal-days="weekdays">Sen-Jum</button>
+                <button type="button" class="ve-mini-btn" data-cal-days="weekend">Sab-Min</button>
+              </div>
+            </div>
+            <div class="day-pills" id="cal-days-pills">
+              <label class="day-pill"><input type="checkbox" value="1" checked><span>Sen</span></label>
+              <label class="day-pill"><input type="checkbox" value="2" checked><span>Sel</span></label>
+              <label class="day-pill"><input type="checkbox" value="3" checked><span>Rab</span></label>
+              <label class="day-pill"><input type="checkbox" value="4" checked><span>Kam</span></label>
+              <label class="day-pill"><input type="checkbox" value="5" checked><span>Jum</span></label>
+              <label class="day-pill"><input type="checkbox" value="6" checked><span>Sab</span></label>
+              <label class="day-pill"><input type="checkbox" value="0" checked><span>Min</span></label>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="cal-runs-input">Batas Run per Hari (0 = jalan terus sampai Jam Selesai)</label>
+            <input type="number" id="cal-runs-input" min="0" max="5000" value="0">
+          </div>
+
+          <div class="check-row">
+            <input type="checkbox" id="cal-windowed-check" checked>
+            <label for="cal-windowed-check">Tampilkan jendela Chrome (Windowed)</label>
+          </div>
+          <div class="check-row">
+            <input type="checkbox" id="cal-cpudiet-check">
+            <label for="cal-cpudiet-check">Mode Hemat CPU/RAM (Headless otomatis)</label>
+          </div>
+          <div class="check-row">
+            <input type="checkbox" id="cal-catchup-check" checked>
+            <label for="cal-catchup-check">Otomatis jalankan jika panel baru dibuka di tengah jam jadwal</label>
+          </div>
+
+          <div class="btn-group">
+            <button type="submit" class="btn btn-primary btn-grow" id="btn-cal-submit">Simpan ke Kalender</button>
+          </div>
+        </form>
+
+        <div id="cal-form-notice" class="notice hidden" role="status" aria-live="polite"></div>
+      </section>
+    </div>
+  </section>
+
+  <!-- Full-Width Executive Analytics View -->
+  <section id="analytics-view" class="analytics-shell hidden" aria-labelledby="analytics-heading">
+    <div class="analytics-header-bar">
+      <div>
+        <h2 id="analytics-heading">Dashboard Analitik</h2>
+        <p class="panel-desc" id="analytics-subtitle" style="margin: 2px 0 0;">Memuat metrik real-time dari log eksekusi...</p>
+      </div>
+      <div class="btn-group">
+        <button type="button" class="btn btn-compact" id="btn-refresh-analytics">Muat Ulang Grafik</button>
+        <button type="button" class="btn btn-compact btn-primary" id="btn-back-to-ops">Kembali ke Kontrol</button>
+      </div>
+    </div>
+
+    <div class="analytics-kpi-grid" aria-label="Ringkasan performa akun aktif">
+      <div class="hero-kpi">
+        <div class="hero-kpi-top">
+          <span class="kpi-label">Run Hari Ini &amp; Total</span>
+        </div>
+        <span class="hero-kpi-val" id="an-kpi-today">0 run</span>
+        <span class="hero-kpi-sub" id="an-kpi-today-sub">Total lifetime: 0 run</span>
+      </div>
+      <div class="hero-kpi">
+        <div class="hero-kpi-top">
+          <span class="kpi-label">Kecepatan Clear</span>
+        </div>
+        <span class="hero-kpi-val" id="an-kpi-speed">-</span>
+        <span class="hero-kpi-sub" id="an-kpi-speed-sub">Tercepat: - | Pace: -</span>
+      </div>
+      <div class="hero-kpi tone-success">
+        <div class="hero-kpi-top">
+          <span class="kpi-label">Tingkat Sukses</span>
+        </div>
+        <span class="hero-kpi-val" id="an-kpi-winrate">-</span>
+        <span class="hero-kpi-sub" id="an-kpi-winrate-sub">0 sukses | 0 gagal</span>
+      </div>
+      <div class="hero-kpi tone-warn">
+        <div class="hero-kpi-top">
+          <span class="kpi-label">Jam Aktif &amp; Keamanan</span>
+        </div>
+        <span class="hero-kpi-val" id="an-kpi-active">0m</span>
+        <span class="hero-kpi-sub" id="an-kpi-active-sub">CAPTCHA: 0 | Streak aman: 0 run</span>
+      </div>
+    </div>
+
+    <div class="analytics-row-primary">
+      <article class="chart-card">
+        <div class="chart-card-head">
+          <h3>Aktivitas Run per Jam (24 Jam Terakhir)</h3>
+          <span class="status-tag" id="an-hourly-badge">0 run / 24j</span>
+        </div>
+        <div class="chart-canvas-wrap">
+          <canvas id="chart-hourly-canvas" class="chart-canvas" height="235" role="img" aria-label="Grafik batang jumlah run per jam dalam 24 jam terakhir"></canvas>
+        </div>
+      </article>
+
+      <article class="chart-card">
+        <div class="chart-card-head">
+          <h3>Tren Durasi Clear (40 Run Terakhir)</h3>
+          <span class="status-tag" id="an-duration-badge">Rata-rata -</span>
+        </div>
+        <div class="chart-canvas-wrap">
+          <canvas id="chart-duration-canvas" class="chart-canvas" height="235" role="img" aria-label="Grafik garis durasi clear 40 run terakhir"></canvas>
+        </div>
+      </article>
+    </div>
+
+    <div class="analytics-row-secondary">
+      <article class="chart-card">
+        <div class="chart-card-head">
+          <h3>Aktivitas 7 Hari &amp; Rasio Hasil</h3>
+          <span class="status-tag" id="an-daily-badge">7 hari terakhir</span>
+        </div>
+        <div class="chart-canvas-wrap">
+          <canvas id="chart-daily-canvas" class="chart-canvas" height="165" role="img" aria-label="Grafik batang total run harian dalam 7 hari terakhir"></canvas>
+        </div>
+        <hr class="chart-divider">
+        <div>
+          <h4 class="chart-sub-title">Distribusi Status Battle</h4>
+          <div class="donut-wrap">
+            <canvas id="chart-donut-canvas" width="136" height="136" role="img" aria-label="Diagram donat persentase sukses, gagal, dan CAPTCHA"></canvas>
+            <div class="donut-legend" id="an-donut-legend"></div>
+          </div>
+        </div>
+      </article>
+
+      <article class="chart-card">
+        <div class="chart-card-head">
+          <h3>Perbandingan Akun &amp; Preset</h3>
+          <span class="status-tag" id="an-compare-badge">Semua akun</span>
+        </div>
+        <div>
+          <h4 class="chart-sub-title">Performa Antar Akun (klik untuk pindah)</h4>
+          <div class="hbar-list" id="an-account-compare"></div>
+        </div>
+        <hr class="chart-divider">
+        <div>
+          <h4 class="chart-sub-title">Preset Paling Sering Dijalankan</h4>
+          <div class="hbar-list" id="an-preset-list"></div>
+        </div>
+      </article>
+
+      <article class="chart-card">
+        <div class="chart-card-head">
+          <h3>Persebaran Klik Mouse</h3>
+          <span class="status-tag" id="an-click-badge">0 klik</span>
+        </div>
+        <p class="field-hint" id="an-click-meta" style="margin: 0;">Menunggu data klik mouse...</p>
+        <div class="clickmap-canvases">
+          <div class="clickmap-card">
+            <span class="clickmap-card-title">Peta Layar GBF</span>
+            <canvas id="analytics-click-screen-canvas" class="clickmap-canvas" width="210" height="336" role="img" aria-label="Heatmap klik mouse di layar GBF pada tampilan analitik"></canvas>
+          </div>
+          <div class="clickmap-card">
+            <span class="clickmap-card-title">Sebaran Tengah</span>
+            <canvas id="analytics-click-spread-canvas" class="clickmap-canvas" width="176" height="176" role="img" aria-label="Diagram sebaran klik relatif terhadap tengah tombol pada tampilan analitik"></canvas>
+            <div class="clickmap-legend">
+              <div class="clickmap-legend-bar" aria-hidden="true"></div>
+              <div class="clickmap-legend-labels">
+                <span>Jarang</span>
+                <span>Sedang</span>
+                <span>Padat</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </article>
+    </div>
+  </section>
 
   <footer>
     <span>GBF Local Control Dashboard (port lokal Bun/Fastify, tanpa Docker)</span>
@@ -1868,6 +2976,9 @@
     </div>
   </div>
 
+  <!-- Floating Chart Tooltip -->
+  <div id="chart-tooltip" class="chart-tooltip hidden" role="status"></div>
+
   <!-- Non-blocking Toast Notification Stack -->
   <div id="toast-stack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
 
@@ -1887,6 +2998,7 @@
         settingsByAccount: {},
         statsByAccount: {},
         recordersByAccount: {},
+        checkpointsByAccount: {},
         settingsDirty: false,
         autoScroll: true,
         logMode: localStorage.getItem('gbf_log_mode') === 'simple' ? 'simple' : 'debug',
@@ -1896,6 +3008,20 @@
         lastCaptchaAlertAt: {},
         lastGoldBarAlertAt: 0,
         activeLeftTab: localStorage.getItem('gbf_active_left_tab') || 'workflow',
+        activeMainView: ['ops', 'calendar', 'analytics'].includes(localStorage.getItem('gbf_main_view'))
+          ? localStorage.getItem('gbf_main_view')
+          : 'ops',
+        analytics: null,
+        analyticsFetchTimer: null,
+        chartHitRegions: { hourly: [], duration: [], daily: [] },
+        clockOffsetMs: 0,
+        serverClock: null,
+        calendarRules: [],
+        calViewYear: null,
+        calViewMonth: null,
+        calSelectedDateKey: null,
+        calFilterScope: 'all',
+        lastVisibilityCheckAt: 0,
         modalMode: 'visual',
         modalBaseTemplate: {},
         veSteps: [],
@@ -1917,6 +3043,86 @@
 
       // DOM refs
       const elThemeBtn = document.getElementById('btn-theme-toggle');
+      const elMainContent = document.getElementById('main-content');
+      const elCalendarView = document.getElementById('calendar-view');
+      const elAnalyticsView = document.getElementById('analytics-view');
+      const elTopbarClockPill = document.getElementById('topbar-clock-pill');
+      const elTopbarClockText = document.getElementById('topbar-clock-text');
+      const elCalClockBanner = document.getElementById('cal-clock-banner');
+      const elBtnCalSyncClock = document.getElementById('btn-cal-sync-clock');
+      const elBtnCalBackOps = document.getElementById('btn-cal-back-ops');
+      const elBtnCalPrev = document.getElementById('btn-cal-prev');
+      const elBtnCalNext = document.getElementById('btn-cal-next');
+      const elBtnCalToday = document.getElementById('btn-cal-today');
+      const elCalMonthTitle = document.getElementById('cal-month-title');
+      const elBtnCalFilterAll = document.getElementById('btn-cal-filter-all');
+      const elBtnCalFilterSelected = document.getElementById('btn-cal-filter-selected');
+      const elCalGrid = document.getElementById('cal-grid');
+      const elCalSelectedDateTitle = document.getElementById('cal-selected-date-title');
+      const elCalRulesCountBadge = document.getElementById('cal-rules-count-badge');
+      const elCalDayRulesList = document.getElementById('cal-day-rules-list');
+      const elCalAllRulesList = document.getElementById('cal-all-rules-list');
+      const elCalCreateForm = document.getElementById('cal-create-form');
+      const elCalAccountSelect = document.getElementById('cal-account-select');
+      const elCalKindSelect = document.getElementById('cal-kind-select');
+      const elCalTemplateWrap = document.getElementById('cal-template-wrap');
+      const elCalTemplateSelect = document.getElementById('cal-template-select');
+      const elCalLabelInput = document.getElementById('cal-label-input');
+      const elCalStartTime = document.getElementById('cal-start-time');
+      const elCalEndTime = document.getElementById('cal-end-time');
+      const elCalDurationPreview = document.getElementById('cal-duration-preview');
+      const elCalStartDate = document.getElementById('cal-start-date');
+      const elCalEndDate = document.getElementById('cal-end-date');
+      const elCalDaysPills = document.getElementById('cal-days-pills');
+      const elCalRunsInput = document.getElementById('cal-runs-input');
+      const elCalWindowedCheck = document.getElementById('cal-windowed-check');
+      const elCalCpuDietCheck = document.getElementById('cal-cpudiet-check');
+      const elCalCatchUpCheck = document.getElementById('cal-catchup-check');
+      const elCalFormNotice = document.getElementById('cal-form-notice');
+      const viewTabButtons = Array.from(document.querySelectorAll('.view-switcher [role="tab"]'));
+      const elOpenAnalyticsFromStatsBtn = document.getElementById('btn-open-analytics-view');
+      const elOpenAnalyticsFromKpiBtn = document.getElementById('btn-kpi-open-analytics');
+      const elBackToOpsBtn = document.getElementById('btn-back-to-ops');
+      const elRefreshAnalyticsBtn = document.getElementById('btn-refresh-analytics');
+      const elChartTooltip = document.getElementById('chart-tooltip');
+
+      // Live KPI Strip DOM refs
+      const elKpiTodayRuns = document.getElementById('kpi-today-runs');
+      const elKpiTodaySub = document.getElementById('kpi-today-sub');
+      const elKpiAvgClear = document.getElementById('kpi-avg-clear');
+      const elKpiAvgClearSub = document.getElementById('kpi-avg-clear-sub');
+      const elKpiWinRate = document.getElementById('kpi-win-rate');
+      const elKpiWinRateSub = document.getElementById('kpi-win-rate-sub');
+      const elKpiSafeStreak = document.getElementById('kpi-safe-streak');
+      const elKpiSafeStreakSub = document.getElementById('kpi-safe-streak-sub');
+      const elKpiSparklineCanvas = document.getElementById('kpi-sparkline-canvas');
+
+      // Full Analytics View DOM refs
+      const elAnalyticsSubtitle = document.getElementById('analytics-subtitle');
+      const elAnKpiToday = document.getElementById('an-kpi-today');
+      const elAnKpiTodaySub = document.getElementById('an-kpi-today-sub');
+      const elAnKpiSpeed = document.getElementById('an-kpi-speed');
+      const elAnKpiSpeedSub = document.getElementById('an-kpi-speed-sub');
+      const elAnKpiWinrate = document.getElementById('an-kpi-winrate');
+      const elAnKpiWinrateSub = document.getElementById('an-kpi-winrate-sub');
+      const elAnKpiActive = document.getElementById('an-kpi-active');
+      const elAnKpiActiveSub = document.getElementById('an-kpi-active-sub');
+      const elAnHourlyBadge = document.getElementById('an-hourly-badge');
+      const elAnDurationBadge = document.getElementById('an-duration-badge');
+      const elAnDailyBadge = document.getElementById('an-daily-badge');
+      const elAnCompareBadge = document.getElementById('an-compare-badge');
+      const elAnClickBadge = document.getElementById('an-click-badge');
+      const elAnClickMeta = document.getElementById('an-click-meta');
+      const elChartHourlyCanvas = document.getElementById('chart-hourly-canvas');
+      const elChartDurationCanvas = document.getElementById('chart-duration-canvas');
+      const elChartDailyCanvas = document.getElementById('chart-daily-canvas');
+      const elChartDonutCanvas = document.getElementById('chart-donut-canvas');
+      const elAnDonutLegend = document.getElementById('an-donut-legend');
+      const elAnAccountCompare = document.getElementById('an-account-compare');
+      const elAnPresetList = document.getElementById('an-preset-list');
+      const elAnalyticsClickScreenCanvas = document.getElementById('analytics-click-screen-canvas');
+      const elAnalyticsClickSpreadCanvas = document.getElementById('analytics-click-spread-canvas');
+
       const elSoundToggleBtn = document.getElementById('btn-sound-toggle');
       const elNotifToggleBtn = document.getElementById('btn-notif-toggle');
       const elTestSoundBtn = document.getElementById('btn-test-sound');
@@ -1961,6 +3167,10 @@
       const elRecorderClearBtn = document.getElementById('btn-recorder-clear');
       const elRecorderCancelBtn = document.getElementById('btn-recorder-cancel');
       const elRunnerNotice = document.getElementById('runner-notice');
+      const elResumeCheckpointBanner = document.getElementById('resume-checkpoint-banner');
+      const elResumeCheckpointText = document.getElementById('resume-checkpoint-text');
+      const elBtnResumeCheckpoint = document.getElementById('btn-resume-checkpoint');
+      const elBtnDismissCheckpoint = document.getElementById('btn-dismiss-checkpoint');
       const elJobStatusPill = document.getElementById('job-status-pill');
 
       const elSettingsHeading = document.getElementById('settings-heading');
@@ -2247,6 +3457,10 @@
         localStorage.setItem('gbf_ui_theme', next);
         elThemeBtn.textContent = next === 'dark' ? 'Mode Terang' : 'Mode Gelap';
         elThemeBtn.setAttribute('aria-pressed', String(next === 'dark'));
+        if (typeof renderLiveKpiStrip === 'function') renderLiveKpiStrip();
+        if (state.activeMainView === 'analytics' && typeof renderAnalyticsDashboard === 'function') {
+          renderAnalyticsDashboard();
+        }
       }
       applyTheme(localStorage.getItem('gbf_ui_theme') || 'light');
       elThemeBtn.addEventListener('click', () => {
@@ -2546,6 +3760,7 @@
           elCaptchaAlert.classList.add('hidden');
         }
         updateLiveTimerDisplay();
+        if (typeof renderResumeCheckpointBanner === 'function') renderResumeCheckpointBanner();
         if (state.accounts.length > 0) {
           renderAccountsListOnly();
         }
@@ -2911,16 +4126,29 @@
           elStatClickSample.textContent = 'Dari 0 sampel terakhir';
         }
 
-        drawClickScreenCanvas(pts);
-        drawClickSpreadCanvas(hybridPts);
+        drawClickScreenCanvas(pts, elClickScreenCanvas);
+        drawClickSpreadCanvas(hybridPts, elClickSpreadCanvas);
+        if (elAnalyticsClickScreenCanvas) drawClickScreenCanvas(pts, elAnalyticsClickScreenCanvas);
+        if (elAnalyticsClickSpreadCanvas) drawClickSpreadCanvas(hybridPts, elAnalyticsClickSpreadCanvas);
+        if (elAnClickBadge) {
+          elAnClickBadge.textContent = Number(cs.totalClicks || 0).toLocaleString('id-ID') + ' klik';
+        }
+        if (elAnClickMeta) {
+          const spreadTxt = cs.offsetCount > 0 ? ('±' + (cs.sumOffsetDist / cs.offsetCount).toFixed(1) + ' px') : '-';
+          elAnClickMeta.textContent =
+            'Hybrid: ' + Number(cs.hybridClicks || 0).toLocaleString('id-ID') +
+            ' | DOM: ' + Number(cs.domClicks || 0).toLocaleString('id-ID') +
+            ' | Sebaran tengah: ' + spreadTxt;
+        }
       }
 
-      function drawClickScreenCanvas(pts) {
-        if (!elClickScreenCanvas) return;
-        const ctx = elClickScreenCanvas.getContext('2d');
+      function drawClickScreenCanvas(pts, targetCanvas) {
+        const canvasEl = targetCanvas || elClickScreenCanvas;
+        if (!canvasEl) return;
+        const ctx = canvasEl.getContext('2d');
         if (!ctx) return;
-        const w = elClickScreenCanvas.width;
-        const h = elClickScreenCanvas.height;
+        const w = canvasEl.width;
+        const h = canvasEl.height;
 
         ctx.clearRect(0, 0, w, h);
         ctx.fillStyle = '#0f172a';
@@ -3024,12 +4252,13 @@
         }
       }
 
-      function drawClickSpreadCanvas(pts) {
-        if (!elClickSpreadCanvas) return;
-        const ctx = elClickSpreadCanvas.getContext('2d');
+      function drawClickSpreadCanvas(pts, targetCanvas) {
+        const canvasEl = targetCanvas || elClickSpreadCanvas;
+        if (!canvasEl) return;
+        const ctx = canvasEl.getContext('2d');
         if (!ctx) return;
-        const w = elClickSpreadCanvas.width;
-        const h = elClickSpreadCanvas.height;
+        const w = canvasEl.width;
+        const h = canvasEl.height;
         const cx = w / 2;
         const cy = h / 2;
         const maxPx = 35;
@@ -3115,7 +4344,12 @@
           renderSettings(accSettings, true);
         }
         renderAccountStats();
+        renderLiveKpiStrip();
+        if (state.activeMainView === 'analytics') {
+          renderAnalyticsDashboard();
+        }
         renderRecorderPanel();
+        if (typeof renderResumeCheckpointBanner === 'function') renderResumeCheckpointBanner();
         renderJobState(null);
         renderScheduleState(null);
         renderLogBufferForSelectedAccount();
@@ -3343,6 +4577,7 @@
           if (data.settingsByAccount) state.settingsByAccount = { ...state.settingsByAccount, ...data.settingsByAccount };
           if (data.statsByAccount) state.statsByAccount = { ...state.statsByAccount, ...data.statsByAccount };
           if (data.recorders) state.recordersByAccount = { ...state.recordersByAccount, ...data.recorders };
+          if (data.checkpointsByAccount) state.checkpointsByAccount = data.checkpointsByAccount;
           renderAccounts(data.accounts);
           const activeId = getSelectedAccountId();
           const activeSettings = state.settingsByAccount[activeId] || data.settings;
@@ -3451,6 +4686,13 @@
               state.recordersByAccount = { ...state.recordersByAccount, ...payload.recorders };
               renderRecorderPanel();
             }
+            if (payload.serverClock) {
+              syncServerClock(payload.serverClock);
+            }
+            if (Array.isArray(payload.calendarSchedules)) {
+              state.calendarRules = payload.calendarSchedules;
+              renderCalendarView();
+            }
             if (payload.logsByAccount && typeof payload.logsByAccount === 'object') {
               state.logsByAccount = payload.logsByAccount;
               renderLogBufferForSelectedAccount();
@@ -3486,6 +4728,7 @@
               state.statsByAccount[payload.accountId] = payload.stats;
             }
             renderAccountStats();
+            scheduleAnalyticsRefresh();
           } catch {}
         });
         es.addEventListener('recorder', ev => {
@@ -3497,6 +4740,16 @@
               state.recordersByAccount[payload.accountId] = payload.recorder;
             }
             renderRecorderPanel();
+          } catch {}
+        });
+        es.addEventListener('calendar_schedules', ev => {
+          try {
+            const payload = JSON.parse(ev.data || '{}');
+            if (payload.clock) syncServerClock(payload.clock);
+            if (Array.isArray(payload.rules)) {
+              state.calendarRules = payload.rules;
+              renderCalendarView();
+            }
           } catch {}
         });
         es.addEventListener('logs_cleared', ev => {
@@ -4802,9 +6055,1382 @@
         }
       });
 
+      // Executive Analytics View Switcher, Offline HiDPI Charts & Tooltips
+      function getChartTheme() {
+        const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+        return {
+          isDark,
+          primary: isDark ? '#3b82f6' : '#1d4ed8',
+          primarySoft: isDark ? 'rgba(59, 130, 246, 0.22)' : 'rgba(29, 78, 216, 0.14)',
+          primaryPeak: isDark ? '#60a5fa' : '#1e40af',
+          success: isDark ? '#22c55e' : '#16a34a',
+          warn: isDark ? '#f59e0b' : '#d97706',
+          danger: isDark ? '#ef4444' : '#dc2626',
+          grid: isDark ? 'rgba(148, 163, 184, 0.16)' : 'rgba(15, 23, 42, 0.08)',
+          axisText: isDark ? '#94a3b8' : '#475569',
+          labelText: isDark ? '#e2e8f0' : '#0f172a',
+          surface: isDark ? '#141923' : '#ffffff',
+          track: isDark ? '#1e293b' : '#e2e8f0',
+          dotStroke: isDark ? '#0b0e14' : '#ffffff',
+        };
+      }
+
+      function setupHiDpiCanvas(canvas, cssHeight) {
+        if (!canvas || !canvas.parentElement) return null;
+        const rect = canvas.parentElement.getBoundingClientRect();
+        const cssW = Math.max(180, Math.floor(rect.width));
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(cssW * dpr);
+        canvas.height = Math.round(cssHeight * dpr);
+        canvas.style.width = cssW + 'px';
+        canvas.style.height = cssHeight + 'px';
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        return { ctx, w: cssW, h: cssHeight };
+      }
+
+      function drawRoundedTopRect(ctx, x, y, w, h, r) {
+        const radius = Math.min(r, w / 2, h);
+        ctx.beginPath();
+        ctx.moveTo(x, y + h);
+        ctx.lineTo(x, y + radius);
+        ctx.quadraticCurveTo(x, y, x + radius, y);
+        ctx.lineTo(x + w - radius, y);
+        ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+        ctx.lineTo(x + w, y + h);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      function getActiveAnalyticsAccount() {
+        const activeId = getSelectedAccountId();
+        if (!state.analytics || !state.analytics.byAccount) return null;
+        return state.analytics.byAccount[activeId] || null;
+      }
+
+      function drawMiniSparkline(canvas, points) {
+        const setup = setupHiDpiCanvas(canvas, 36);
+        if (!setup) return;
+        const { ctx, w, h } = setup;
+        const theme = getChartTheme();
+        ctx.clearRect(0, 0, w, h);
+
+        const slice = Array.isArray(points) ? points.slice(-25) : [];
+        if (slice.length < 2) {
+          ctx.fillStyle = theme.axisText;
+          ctx.font = '11px "Segoe UI", system-ui, sans-serif';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(slice.length === 1 ? ('Clear terakhir: ' + slice[0].durationSec + 'd') : 'Belum ada data durasi run', 2, h / 2);
+          return;
+        }
+
+        const vals = slice.map(p => Number(p.durationSec || 0));
+        const minV = Math.min(...vals);
+        const maxV = Math.max(...vals);
+        const span = Math.max(1, maxV - minV);
+        const padX = 4;
+        const padY = 5;
+        const plotW = w - padX * 2;
+        const plotH = h - padY * 2;
+
+        const coords = vals.map((v, idx) => ({
+          x: padX + (idx / (vals.length - 1)) * plotW,
+          y: padY + plotH - ((v - minV) / span) * plotH,
+        }));
+
+        const grad = ctx.createLinearGradient(0, padY, 0, h);
+        grad.addColorStop(0, theme.primarySoft);
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.beginPath();
+        ctx.moveTo(coords[0].x, h);
+        for (const c of coords) ctx.lineTo(c.x, c.y);
+        ctx.lineTo(coords[coords.length - 1].x, h);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        ctx.beginPath();
+        coords.forEach((c, i) => {
+          if (i === 0) ctx.moveTo(c.x, c.y);
+          else ctx.lineTo(c.x, c.y);
+        });
+        ctx.strokeStyle = theme.primary;
+        ctx.lineWidth = 1.8;
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+
+        const last = coords[coords.length - 1];
+        ctx.beginPath();
+        ctx.arc(last.x, last.y, 3, 0, Math.PI * 2);
+        ctx.fillStyle = theme.primaryPeak;
+        ctx.fill();
+      }
+
+      function drawHourlyBarChart(canvas, hourly24h) {
+        const setup = setupHiDpiCanvas(canvas, 235);
+        if (!setup) return;
+        const { ctx, w, h } = setup;
+        const theme = getChartTheme();
+        ctx.clearRect(0, 0, w, h);
+        state.chartHitRegions.hourly = [];
+
+        const list = Array.isArray(hourly24h) ? hourly24h : [];
+        if (list.length === 0) return;
+
+        const padL = 34;
+        const padR = 10;
+        const padT = 14;
+        const padB = 26;
+        const plotW = w - padL - padR;
+        const plotH = h - padT - padB;
+        const maxRuns = Math.max(1, ...list.map(b => b.runs || 0));
+        const yCeil = maxRuns <= 4 ? 4 : Math.ceil(maxRuns / 4) * 4;
+
+        // Horizontal Y gridlines
+        ctx.font = '11px "Segoe UI", system-ui, sans-serif';
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        for (let step = 0; step <= 4; step++) {
+          const val = Math.round((yCeil / 4) * step);
+          const gy = padT + plotH - (step / 4) * plotH;
+          ctx.strokeStyle = theme.grid;
+          ctx.lineWidth = 1;
+          ctx.setLineDash(step === 0 ? [] : [3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(padL, gy);
+          ctx.lineTo(w - padR, gy);
+          ctx.stroke();
+          ctx.fillStyle = theme.axisText;
+          ctx.fillText(String(val), padL - 6, gy);
+        }
+        ctx.setLineDash([]);
+
+        const peakVal = Math.max(...list.map(b => b.runs || 0));
+        const slotW = plotW / list.length;
+        const barW = Math.max(4, Math.min(20, slotW * 0.68));
+
+        list.forEach((b, idx) => {
+          const bx = padL + idx * slotW + (slotW - barW) / 2;
+          const bh = b.runs > 0 ? Math.max(4, (b.runs / yCeil) * plotH) : 2;
+          const by = padT + plotH - bh;
+
+          if (b.runs > 0) {
+            ctx.fillStyle = b.runs === peakVal ? theme.primaryPeak : theme.primary;
+            drawRoundedTopRect(ctx, bx, by, barW, bh, 4);
+          } else {
+            ctx.fillStyle = theme.track;
+            ctx.fillRect(bx, padT + plotH - 2, barW, 2);
+          }
+
+          state.chartHitRegions.hourly.push({
+            x: padL + idx * slotW,
+            y: padT,
+            w: slotW,
+            h: plotH,
+            item: b,
+          });
+
+          if (idx % 3 === 0 || idx === list.length - 1) {
+            ctx.fillStyle = theme.axisText;
+            ctx.font = '10px "Segoe UI", system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'top';
+            ctx.fillText(String(b.hourLabel || '').slice(0, 2), padL + idx * slotW + slotW / 2, padT + plotH + 7);
+          }
+        });
+      }
+
+      function drawDurationLineChart(canvas, recentDurations, avgSec) {
+        const setup = setupHiDpiCanvas(canvas, 235);
+        if (!setup) return;
+        const { ctx, w, h } = setup;
+        const theme = getChartTheme();
+        ctx.clearRect(0, 0, w, h);
+        state.chartHitRegions.duration = [];
+
+        const pts = Array.isArray(recentDurations) ? recentDurations : [];
+        if (pts.length === 0) {
+          ctx.fillStyle = theme.axisText;
+          ctx.font = '12px "Segoe UI", system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('Belum ada catatan durasi clear untuk akun ini.', w / 2, h / 2);
+          return;
+        }
+
+        const padL = 40;
+        const padR = 14;
+        const padT = 16;
+        const padB = 26;
+        const plotW = w - padL - padR;
+        const plotH = h - padT - padB;
+
+        const vals = pts.map(p => Number(p.durationSec || 0));
+        const rawMin = Math.min(...vals);
+        const rawMax = Math.max(...vals);
+        const padRange = Math.max(2, (rawMax - rawMin) * 0.18);
+        const yMin = Math.max(0, Math.floor(rawMin - padRange));
+        const yMax = Math.ceil(rawMax + padRange);
+        const ySpan = Math.max(1, yMax - yMin);
+
+        // Y-axis gridlines
+        ctx.font = '11px "Segoe UI", system-ui, sans-serif';
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        for (let step = 0; step <= 4; step++) {
+          const val = yMin + (ySpan / 4) * step;
+          const gy = padT + plotH - (step / 4) * plotH;
+          ctx.strokeStyle = theme.grid;
+          ctx.lineWidth = 1;
+          ctx.setLineDash(step === 0 ? [] : [3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(padL, gy);
+          ctx.lineTo(w - padR, gy);
+          ctx.stroke();
+          ctx.fillStyle = theme.axisText;
+          ctx.fillText(Math.round(val) + 'd', padL - 6, gy);
+        }
+        ctx.setLineDash([]);
+
+        const coords = pts.map((pt, idx) => ({
+          x: pts.length === 1 ? padL + plotW / 2 : padL + (idx / (pts.length - 1)) * plotW,
+          y: padT + plotH - ((pt.durationSec - yMin) / ySpan) * plotH,
+          item: pt,
+        }));
+
+        // Average dashed reference line
+        if (avgSec > 0 && avgSec >= yMin && avgSec <= yMax) {
+          const avgY = padT + plotH - ((avgSec - yMin) / ySpan) * plotH;
+          ctx.strokeStyle = theme.warn;
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(padL, avgY);
+          ctx.lineTo(w - padR, avgY);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = theme.warn;
+          ctx.font = '10px "Segoe UI", system-ui, sans-serif';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'bottom';
+          ctx.fillText('Rata-rata ' + avgSec + 'd', padL + 4, Math.max(padT + 10, avgY - 2));
+        }
+
+        // Gradient area fill
+        if (coords.length >= 2) {
+          const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+          grad.addColorStop(0, theme.primarySoft);
+          grad.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.beginPath();
+          ctx.moveTo(coords[0].x, padT + plotH);
+          for (const c of coords) ctx.lineTo(c.x, c.y);
+          ctx.lineTo(coords[coords.length - 1].x, padT + plotH);
+          ctx.closePath();
+          ctx.fillStyle = grad;
+          ctx.fill();
+
+          // Main line
+          ctx.beginPath();
+          coords.forEach((c, i) => {
+            if (i === 0) ctx.moveTo(c.x, c.y);
+            else ctx.lineTo(c.x, c.y);
+          });
+          ctx.strokeStyle = theme.primary;
+          ctx.lineWidth = 2;
+          ctx.lineJoin = 'round';
+          ctx.stroke();
+        }
+
+        // Data points + X labels
+        coords.forEach((c, idx) => {
+          const isSuccess = String(c.item.status || '').toUpperCase() === 'SUCCESS';
+          ctx.beginPath();
+          ctx.arc(c.x, c.y, 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = isSuccess ? theme.primaryPeak : theme.danger;
+          ctx.fill();
+          ctx.strokeStyle = theme.dotStroke;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+
+          state.chartHitRegions.duration.push({ cx: c.x, cy: c.y, r: 10, item: c.item });
+
+          const showLabel = idx === 0 || idx === coords.length - 1 || idx === Math.floor(coords.length / 2);
+          if (showLabel && c.item.timeStr) {
+            ctx.fillStyle = theme.axisText;
+            ctx.font = '10px "Segoe UI", system-ui, sans-serif';
+            ctx.textAlign = idx === 0 ? 'left' : (idx === coords.length - 1 ? 'right' : 'center');
+            ctx.textBaseline = 'top';
+            ctx.fillText(String(c.item.timeStr).slice(0, 5), c.x, padT + plotH + 7);
+          }
+        });
+      }
+
+      function drawDailyBarChart(canvas, daily7d) {
+        const setup = setupHiDpiCanvas(canvas, 165);
+        if (!setup) return;
+        const { ctx, w, h } = setup;
+        const theme = getChartTheme();
+        ctx.clearRect(0, 0, w, h);
+        state.chartHitRegions.daily = [];
+
+        const list = Array.isArray(daily7d) ? daily7d : [];
+        if (list.length === 0) return;
+
+        const padL = 10;
+        const padR = 10;
+        const padT = 22;
+        const padB = 24;
+        const plotW = w - padL - padR;
+        const plotH = h - padT - padB;
+        const maxRuns = Math.max(1, ...list.map(d => d.runs || 0));
+
+        const slotW = plotW / list.length;
+        const barW = Math.max(14, Math.min(34, slotW * 0.56));
+
+        list.forEach((d, idx) => {
+          const bx = padL + idx * slotW + (slotW - barW) / 2;
+          const bh = d.runs > 0 ? Math.max(6, (d.runs / maxRuns) * plotH) : 3;
+          const by = padT + plotH - bh;
+
+          ctx.fillStyle = d.runs > 0 ? (idx === list.length - 1 ? theme.primaryPeak : theme.primary) : theme.track;
+          if (d.runs > 0) {
+            drawRoundedTopRect(ctx, bx, by, barW, bh, 5);
+            ctx.fillStyle = theme.labelText;
+            ctx.font = '600 10px "Segoe UI", system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'bottom';
+            ctx.fillText(String(d.runs), bx + barW / 2, by - 3);
+          } else {
+            ctx.fillRect(bx, padT + plotH - 3, barW, 3);
+          }
+
+          ctx.fillStyle = theme.axisText;
+          ctx.font = '10px "Segoe UI", system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillText(d.dateLabel || '', bx + barW / 2, padT + plotH + 6);
+
+          state.chartHitRegions.daily.push({
+            x: padL + idx * slotW,
+            y: padT,
+            w: slotW,
+            h: plotH,
+            item: d,
+          });
+        });
+      }
+
+      function drawOutcomeDonutChart(canvas, outcomes, legendEl) {
+        if (!canvas) return;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const size = 136;
+        canvas.width = size * dpr;
+        canvas.height = size * dpr;
+        canvas.style.width = size + 'px';
+        canvas.style.height = size + 'px';
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        const theme = getChartTheme();
+        const cx = size / 2;
+        const cy = size / 2;
+        const radius = 50;
+        const lineWidth = 16;
+
+        const succ = Number(outcomes?.success || 0);
+        const fail = Number(outcomes?.failed || 0);
+        const cap = Number(outcomes?.captcha || 0);
+        const total = succ + fail + cap;
+
+        ctx.clearRect(0, 0, size, size);
+        ctx.lineCap = 'butt';
+
+        if (total === 0) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+          ctx.strokeStyle = theme.track;
+          ctx.lineWidth = lineWidth;
+          ctx.stroke();
+        } else {
+          const segments = [
+            { label: 'Sukses', value: succ, color: theme.success },
+            { label: 'Gagal', value: fail, color: theme.danger },
+            { label: 'CAPTCHA', value: cap, color: theme.warn },
+          ];
+          let startAngle = -Math.PI / 2;
+          for (const seg of segments) {
+            if (seg.value <= 0) continue;
+            const sweep = (seg.value / total) * Math.PI * 2;
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius, startAngle, startAngle + sweep);
+            ctx.strokeStyle = seg.color;
+            ctx.lineWidth = lineWidth;
+            ctx.stroke();
+            startAngle += sweep;
+          }
+        }
+
+        const winDenom = succ + fail;
+        const centerPct = winDenom > 0 ? Math.round((succ / winDenom) * 100) + '%' : '-';
+        ctx.fillStyle = theme.labelText;
+        ctx.font = '700 18px "Segoe UI", system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(centerPct, cx, cy - 6);
+        ctx.fillStyle = theme.axisText;
+        ctx.font = '600 10px "Segoe UI", system-ui, sans-serif';
+        ctx.fillText('Sukses', cx, cy + 12);
+
+        if (legendEl) {
+          legendEl.innerHTML = '';
+          const rows = [
+            { label: 'Sukses', val: succ, color: theme.success },
+            { label: 'Gagal', val: fail, color: theme.danger },
+            { label: 'CAPTCHA', val: cap, color: theme.warn },
+          ];
+          for (const r of rows) {
+            const rowEl = document.createElement('div');
+            rowEl.className = 'donut-legend-row';
+            const left = document.createElement('span');
+            left.className = 'donut-legend-left';
+            const dot = document.createElement('span');
+            dot.className = 'donut-dot';
+            dot.style.backgroundColor = r.color;
+            const lbl = document.createElement('span');
+            lbl.textContent = r.label;
+            left.appendChild(dot);
+            left.appendChild(lbl);
+
+            const right = document.createElement('span');
+            const pct = total > 0 ? Math.round((r.val / total) * 100) : 0;
+            right.textContent = r.val.toLocaleString('id-ID') + ' (' + pct + '%)';
+
+            rowEl.appendChild(left);
+            rowEl.appendChild(right);
+            legendEl.appendChild(rowEl);
+          }
+        }
+      }
+
+      function renderAccountComparison(rows, activeId) {
+        if (!elAnAccountCompare) return;
+        elAnAccountCompare.innerHTML = '';
+        if (!rows || rows.length === 0) {
+          elAnAccountCompare.innerHTML = '<p class="field-hint" style="margin:0;">Belum ada akun terdaftar.</p>';
+          return;
+        }
+        const maxRuns = Math.max(1, ...rows.map(r => r.totalRuns || 0));
+        for (const r of rows) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'hbar-item clickable' + (r.id === activeId ? ' active' : '');
+          btn.addEventListener('click', () => switchActiveAccount(r.id));
+
+          const head = document.createElement('div');
+          head.className = 'hbar-head';
+          const nameEl = document.createElement('span');
+          nameEl.className = 'hbar-name';
+          nameEl.textContent = r.name + ' (' + r.id + ')' + (r.running ? ' [Aktif]' : '');
+
+          const valEl = document.createElement('span');
+          valEl.className = 'hbar-val';
+          valEl.textContent = 'Hari ini: ' + r.todayRuns.toLocaleString('id-ID') + ' run | Total: ' + r.totalRuns.toLocaleString('id-ID') + ' run';
+
+          head.appendChild(nameEl);
+          head.appendChild(valEl);
+
+          const track = document.createElement('div');
+          track.className = 'hbar-track';
+          const fill = document.createElement('div');
+          fill.className = 'hbar-fill' + (r.running ? ' tone-success' : '');
+          fill.style.width = Math.max(r.totalRuns > 0 ? 4 : 0, Math.round((r.totalRuns / maxRuns) * 100)) + '%';
+          track.appendChild(fill);
+
+          btn.appendChild(head);
+          btn.appendChild(track);
+          elAnAccountCompare.appendChild(btn);
+        }
+      }
+
+      function renderPresetBreakdown(rows) {
+        if (!elAnPresetList) return;
+        elAnPresetList.innerHTML = '';
+        if (!rows || rows.length === 0) {
+          elAnPresetList.innerHTML = '<p class="field-hint" style="margin:0;">Belum ada riwayat preset untuk akun ini.</p>';
+          return;
+        }
+        const maxRuns = Math.max(1, ...rows.map(r => r.runs || 0));
+        for (const r of rows) {
+          const item = document.createElement('div');
+          item.className = 'hbar-item';
+
+          const head = document.createElement('div');
+          head.className = 'hbar-head';
+          const nameEl = document.createElement('span');
+          nameEl.className = 'hbar-name';
+          nameEl.textContent = r.name;
+
+          const valEl = document.createElement('span');
+          valEl.className = 'hbar-val';
+          valEl.textContent = r.runs.toLocaleString('id-ID') + ' run' + (r.avgDurationSec > 0 ? (' | ' + r.avgDurationSec + 'd') : '');
+
+          head.appendChild(nameEl);
+          head.appendChild(valEl);
+
+          const track = document.createElement('div');
+          track.className = 'hbar-track';
+          const fill = document.createElement('div');
+          fill.className = 'hbar-fill';
+          fill.style.width = Math.max(4, Math.round((r.runs / maxRuns) * 100)) + '%';
+          track.appendChild(fill);
+
+          item.appendChild(head);
+          item.appendChild(track);
+          elAnPresetList.appendChild(item);
+        }
+      }
+
+      function renderLiveKpiStrip() {
+        const accAn = getActiveAnalyticsAccount();
+        const activeId = getSelectedAccountId();
+        const st = state.statsByAccount[activeId];
+        if (!accAn && !st) return;
+
+        const sum = accAn ? accAn.summary : {
+          todayRuns: 0,
+          todayActiveMs: 0,
+          paceRunsPerHour: 0,
+          avgDurationSec: 0,
+          fastestDurationSec: 0,
+          winRatePct: null,
+          totalCaptchas: st ? st.totalCaptchas : 0,
+          runsSinceLastCaptcha: st ? st.runsSinceLastCaptcha : 0,
+        };
+
+        if (elKpiTodayRuns) elKpiTodayRuns.textContent = Number(sum.todayRuns || 0).toLocaleString('id-ID') + ' run';
+        if (elKpiTodaySub) {
+          elKpiTodaySub.textContent = '1 jam terakhir: ' + Number(sum.lastHourRuns || 0).toLocaleString('id-ID') + ' run';
+        }
+        if (elKpiAvgClear) elKpiAvgClear.textContent = sum.avgDurationSec > 0 ? (sum.avgDurationSec + 'd') : '-';
+        if (elKpiAvgClearSub) {
+          const fastPart = sum.fastestDurationSec > 0 ? ('Tercepat: ' + sum.fastestDurationSec + 'd') : 'Belum ada data';
+          const pacePart = sum.paceRunsPerHour > 0 ? (' | ~' + sum.paceRunsPerHour + '/jam') : '';
+          elKpiAvgClearSub.textContent = fastPart + pacePart;
+        }
+        if (elKpiWinRate) elKpiWinRate.textContent = sum.winRatePct !== null ? (sum.winRatePct + '%') : '-';
+        if (elKpiWinRateSub) {
+          elKpiWinRateSub.textContent = 'Aktif hari ini: ' + formatHumanDuration(sum.todayActiveMs || 0);
+        }
+        if (elKpiSafeStreak) {
+          elKpiSafeStreak.textContent = Number(sum.runsSinceLastCaptcha || 0).toLocaleString('id-ID') + ' run';
+        }
+        if (elKpiSafeStreakSub) {
+          elKpiSafeStreakSub.textContent = Number(sum.totalCaptchas || 0).toLocaleString('id-ID') + ' CAPTCHA tercatat';
+        }
+
+        if (elKpiSparklineCanvas) {
+          drawMiniSparkline(elKpiSparklineCanvas, accAn ? accAn.recentDurations : []);
+        }
+      }
+
+      function renderAnalyticsDashboard() {
+        const activeId = getSelectedAccountId();
+        const accName = getAccountDisplayName(activeId);
+        const accAn = getActiveAnalyticsAccount();
+        if (elAnalyticsSubtitle) {
+          const genStr = state.analytics && state.analytics.generatedAt
+            ? formatShortTimestamp(state.analytics.generatedAt)
+            : '';
+          elAnalyticsSubtitle.textContent = 'Akun aktif: ' + accName + ' (' + activeId + ')' + (genStr ? (' | Diperbarui ' + genStr) : '');
+        }
+
+        const sum = accAn ? accAn.summary : {
+          totalRuns: 0,
+          todayRuns: 0,
+          todayActiveMs: 0,
+          lastHourRuns: 0,
+          paceRunsPerHour: 0,
+          avgDurationSec: 0,
+          fastestDurationSec: 0,
+          winRatePct: null,
+          totalActiveMs: 0,
+          totalCaptchas: 0,
+          runsSinceLastCaptcha: 0,
+        };
+        const out = accAn ? accAn.outcomes : { success: 0, failed: 0, captcha: 0, total: 0 };
+
+        if (elAnKpiToday) elAnKpiToday.textContent = Number(sum.todayRuns || 0).toLocaleString('id-ID') + ' run';
+        if (elAnKpiTodaySub) {
+          elAnKpiTodaySub.textContent =
+            '1j terakhir: ' + Number(sum.lastHourRuns || 0).toLocaleString('id-ID') +
+            ' | Lifetime: ' + Number(sum.totalRuns || 0).toLocaleString('id-ID') + ' run';
+        }
+        if (elAnKpiSpeed) elAnKpiSpeed.textContent = sum.avgDurationSec > 0 ? (sum.avgDurationSec + 'd') : '-';
+        if (elAnKpiSpeedSub) {
+          const cycTxt = sum.avgCycleSec > 0 ? (sum.avgCycleSec + 'd') : '-';
+          const fastTxt = sum.fastestDurationSec > 0 ? (sum.fastestDurationSec + 'd') : '-';
+          const paceTxt = sum.paceRunsPerHour > 0 ? (sum.paceRunsPerHour + ' run/jam') : '-';
+          elAnKpiSpeedSub.textContent = 'Siklus: ' + cycTxt + ' | Tercepat: ' + fastTxt + ' | Laju: ' + paceTxt;
+        }
+        if (elAnKpiWinrate) elAnKpiWinrate.textContent = sum.winRatePct !== null ? (sum.winRatePct + '%') : '-';
+        if (elAnKpiWinrateSub) {
+          elAnKpiWinrateSub.textContent = out.success.toLocaleString('id-ID') + ' sukses | ' + out.failed.toLocaleString('id-ID') + ' gagal';
+        }
+        if (elAnKpiActive) elAnKpiActive.textContent = formatHumanDuration(sum.totalActiveMs || 0);
+        if (elAnKpiActiveSub) {
+          elAnKpiActiveSub.textContent = 'CAPTCHA: ' + Number(sum.totalCaptchas || 0) + ' | Streak aman: ' + Number(sum.runsSinceLastCaptcha || 0) + ' run';
+        }
+
+        const hourly24 = accAn ? accAn.hourly24h : [];
+        const hourlyTotal = hourly24.reduce((s, b) => s + (b.runs || 0), 0);
+        if (elAnHourlyBadge) elAnHourlyBadge.textContent = hourlyTotal.toLocaleString('id-ID') + ' run / 24j';
+        if (elAnDurationBadge) {
+          elAnDurationBadge.textContent = sum.avgDurationSec > 0 ? ('Rata-rata ' + sum.avgDurationSec + 'd') : 'Belum ada data';
+        }
+        const daily7 = accAn ? accAn.daily7d : [];
+        const dailyTotal = daily7.reduce((s, d) => s + (d.runs || 0), 0);
+        if (elAnDailyBadge) elAnDailyBadge.textContent = dailyTotal.toLocaleString('id-ID') + ' run / 7h';
+
+        if (elChartHourlyCanvas) drawHourlyBarChart(elChartHourlyCanvas, hourly24);
+        if (elChartDurationCanvas) drawDurationLineChart(elChartDurationCanvas, accAn ? accAn.recentDurations : [], sum.avgDurationSec);
+        if (elChartDailyCanvas) drawDailyBarChart(elChartDailyCanvas, daily7);
+        if (elChartDonutCanvas) drawOutcomeDonutChart(elChartDonutCanvas, out, elAnDonutLegend);
+
+        const cmpRows = state.analytics ? state.analytics.accountComparison : [];
+        if (elAnCompareBadge) elAnCompareBadge.textContent = cmpRows.length + ' akun';
+        renderAccountComparison(cmpRows, activeId);
+        renderPresetBreakdown(accAn ? accAn.presetBreakdown : []);
+
+        const st = state.statsByAccount[activeId];
+        renderClickDistribution(st ? st.clickStats : null);
+      }
+
+      async function loadAnalytics(silent) {
+        try {
+          const activeId = getSelectedAccountId();
+          const res = await fetch('/api/analytics?accountId=' + encodeURIComponent(activeId));
+          if (!res.ok) return;
+          const data = await res.json();
+          state.analytics = data;
+          renderLiveKpiStrip();
+          if (state.activeMainView === 'analytics') {
+            renderAnalyticsDashboard();
+          }
+        } catch (err) {
+          if (!silent) {
+            showToast('error', 'Gagal Memuat Analitik', err.message);
+          }
+        }
+      }
+
+      function scheduleAnalyticsRefresh() {
+        if (state.analyticsFetchTimer) clearTimeout(state.analyticsFetchTimer);
+        state.analyticsFetchTimer = setTimeout(() => {
+          state.analyticsFetchTimer = null;
+          loadAnalytics(true);
+        }, 1500);
+      }
+
+      function activateMainView(viewKey, focusTab) {
+        const next = ['ops', 'calendar', 'analytics'].includes(viewKey) ? viewKey : 'ops';
+        state.activeMainView = next;
+        localStorage.setItem('gbf_main_view', next);
+        viewTabButtons.forEach(btn => {
+          const match = btn.getAttribute('data-view') === next;
+          btn.setAttribute('aria-selected', String(match));
+          btn.setAttribute('tabindex', match ? '0' : '-1');
+          if (match && focusTab) btn.focus();
+        });
+        if (elMainContent) elMainContent.classList.toggle('hidden', next !== 'ops');
+        if (elCalendarView) elCalendarView.classList.toggle('hidden', next !== 'calendar');
+        if (elAnalyticsView) elAnalyticsView.classList.toggle('hidden', next !== 'analytics');
+        if (next === 'analytics') {
+          window.requestAnimationFrame(() => {
+            renderAnalyticsDashboard();
+            loadAnalytics(true);
+          });
+        } else if (next === 'calendar') {
+          populateCalendarFormOptions();
+          renderCalendarView();
+          checkCalendarClockOnOpen(true);
+        } else {
+          window.requestAnimationFrame(() => renderLiveKpiStrip());
+        }
+      }
+
+      viewTabButtons.forEach((btn, idx) => {
+        btn.addEventListener('click', () => activateMainView(btn.getAttribute('data-view'), false));
+        btn.addEventListener('keydown', ev => {
+          if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
+            ev.preventDefault();
+            const delta = ev.key === 'ArrowRight' ? 1 : -1;
+            const nextBtn = viewTabButtons[(idx + delta + viewTabButtons.length) % viewTabButtons.length];
+            activateMainView(nextBtn.getAttribute('data-view'), true);
+          }
+        });
+      });
+
+      if (elOpenAnalyticsFromStatsBtn) {
+        elOpenAnalyticsFromStatsBtn.addEventListener('click', () => activateMainView('analytics', false));
+      }
+      if (elOpenAnalyticsFromKpiBtn) {
+        elOpenAnalyticsFromKpiBtn.addEventListener('click', () => activateMainView('analytics', false));
+      }
+      if (elBackToOpsBtn) {
+        elBackToOpsBtn.addEventListener('click', () => activateMainView('ops', false));
+      }
+      if (elRefreshAnalyticsBtn) {
+        elRefreshAnalyticsBtn.addEventListener('click', () => {
+          loadAnalytics(false).then(() => showToast('success', 'Grafik Diperbarui', 'Data analitik terbaru dimuat dari log.'));
+        });
+      }
+
+      function showChartTooltip(ev, title, body) {
+        if (!elChartTooltip) return;
+        elChartTooltip.innerHTML = '';
+        const tEl = document.createElement('div');
+        tEl.className = 'chart-tooltip-title';
+        tEl.textContent = title;
+        const bEl = document.createElement('div');
+        bEl.textContent = body;
+        elChartTooltip.appendChild(tEl);
+        elChartTooltip.appendChild(bEl);
+        elChartTooltip.classList.remove('hidden');
+
+        const tipW = elChartTooltip.offsetWidth || 200;
+        const tipH = elChartTooltip.offsetHeight || 56;
+        const x = Math.min(window.innerWidth - tipW - 12, Math.max(8, ev.clientX + 14));
+        const y = Math.min(window.innerHeight - tipH - 12, Math.max(8, ev.clientY - tipH - 10));
+        elChartTooltip.style.left = x + 'px';
+        elChartTooltip.style.top = y + 'px';
+      }
+
+      function hideChartTooltip() {
+        if (elChartTooltip) elChartTooltip.classList.add('hidden');
+      }
+
+      if (elChartHourlyCanvas) {
+        elChartHourlyCanvas.addEventListener('mousemove', ev => {
+          const rect = elChartHourlyCanvas.getBoundingClientRect();
+          const mx = ev.clientX - rect.left;
+          const my = ev.clientY - rect.top;
+          const hit = state.chartHitRegions.hourly.find(r => mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h);
+          if (!hit) { hideChartTooltip(); return; }
+          const b = hit.item;
+          const avgTxt = b.avgDurationSec > 0 ? (' | Rata-rata: ' + b.avgDurationSec + 'd') : '';
+          showChartTooltip(ev, 'Jam ' + b.hourLabel, b.runs + ' run (' + b.success + ' sukses, ' + b.failed + ' gagal)' + avgTxt);
+        });
+        elChartHourlyCanvas.addEventListener('mouseleave', hideChartTooltip);
+      }
+
+      if (elChartDurationCanvas) {
+        elChartDurationCanvas.addEventListener('mousemove', ev => {
+          const rect = elChartDurationCanvas.getBoundingClientRect();
+          const mx = ev.clientX - rect.left;
+          let nearest = null;
+          let bestDist = 28;
+          for (const pt of state.chartHitRegions.duration) {
+            const d = Math.abs(mx - pt.cx);
+            if (d < bestDist) {
+              bestDist = d;
+              nearest = pt;
+            }
+          }
+          if (!nearest) { hideChartTooltip(); return; }
+          const p = nearest.item;
+          showChartTooltip(
+            ev,
+            'Run #' + p.runNumber + (p.timeStr ? (' (' + p.timeStr + ')') : ''),
+            p.durationSec + 'd | ' + p.status + ' | ' + p.templateName
+          );
+        });
+        elChartDurationCanvas.addEventListener('mouseleave', hideChartTooltip);
+      }
+
+      if (elChartDailyCanvas) {
+        elChartDailyCanvas.addEventListener('mousemove', ev => {
+          const rect = elChartDailyCanvas.getBoundingClientRect();
+          const mx = ev.clientX - rect.left;
+          const my = ev.clientY - rect.top;
+          const hit = state.chartHitRegions.daily.find(r => mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h);
+          if (!hit) { hideChartTooltip(); return; }
+          const d = hit.item;
+          showChartTooltip(ev, d.dateLabel, d.runs + ' run | Aktif: ' + d.activeMin + ' menit | CAPTCHA: ' + d.captcha);
+        });
+        elChartDailyCanvas.addEventListener('mouseleave', hideChartTooltip);
+      }
+
+      let chartResizeTimer = null;
+      window.addEventListener('resize', () => {
+        if (chartResizeTimer) clearTimeout(chartResizeTimer);
+        chartResizeTimer = setTimeout(() => {
+          if (state.activeMainView === 'analytics') renderAnalyticsDashboard();
+          else renderLiveKpiStrip();
+        }, 120);
+      });
+
+      // Real-Time Clock Verification & Recurring Calendar Scheduler
+      const CAL_MONTH_NAMES_ID = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+      const CAL_SHORT_DAYS_ID = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+
+      function toDateKeyLocal(d) {
+        return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      }
+
+      function addDaysToDateKey(dateKey, deltaDays) {
+        const [y, m, d] = dateKey.split('-').map(Number);
+        return toDateKeyLocal(new Date(y, m - 1, d + deltaDays, 12, 0, 0, 0));
+      }
+
+      function getVerifiedNowDate() {
+        return new Date(Date.now() + (state.clockOffsetMs || 0));
+      }
+
+      function renderLiveClockUi() {
+        const now = getVerifiedNowDate();
+        const hh = String(now.getHours()).padStart(2, '0');
+        const mm = String(now.getMinutes()).padStart(2, '0');
+        const ss = String(now.getSeconds()).padStart(2, '0');
+        const shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+        const dayShort = CAL_SHORT_DAYS_ID[now.getDay()] || '';
+        const datePart = dayShort + ', ' + now.getDate() + ' ' + (shortMonths[now.getMonth()] || '') + ' ' + now.getFullYear();
+        const timePart = hh + ':' + mm + ':' + ss;
+        const driftLarge = Math.abs(state.clockOffsetMs || 0) > 60000;
+
+        if (elTopbarClockText) {
+          elTopbarClockText.textContent = datePart + ' | ' + timePart;
+        }
+        if (elTopbarClockPill) {
+          elTopbarClockPill.classList.toggle('warn', driftLarge);
+        }
+        if (elCalClockBanner) {
+          const tz = (state.serverClock && state.serverClock.utcOffsetLabel) ? (' (' + state.serverClock.utcOffsetLabel + ')') : '';
+          const todayKey = toDateKeyLocal(now);
+          const activeToday = (state.calendarRules || []).filter(r => r.enabled && ruleAppliesToDate(r, todayKey)).length;
+          const driftTxt = driftLarge ? ' | Peringatan: jam browser berbeda >1 menit dari jam server' : '';
+          elCalClockBanner.textContent = 'Waktu sistem terverifikasi: ' + datePart + ' ' + timePart + tz + ' | Jadwal aktif hari ini: ' + activeToday + driftTxt;
+        }
+      }
+
+      function syncServerClock(clockObj) {
+        if (!clockObj || !clockObj.nowMs) return;
+        state.serverClock = clockObj;
+        state.clockOffsetMs = Number(clockObj.nowMs) - Date.now();
+        const verified = getVerifiedNowDate();
+        const todayKey = clockObj.dateKey || toDateKeyLocal(verified);
+        if (state.calViewYear === null || state.calViewMonth === null) {
+          state.calViewYear = verified.getFullYear();
+          state.calViewMonth = verified.getMonth();
+        }
+        if (!state.calSelectedDateKey) {
+          state.calSelectedDateKey = todayKey;
+        }
+        if (elCalStartDate && !elCalStartDate.value) {
+          elCalStartDate.value = todayKey;
+        }
+        if (elCalEndDate && !elCalEndDate.value) {
+          elCalEndDate.value = addDaysToDateKey(todayKey, 29);
+        }
+        renderLiveClockUi();
+      }
+
+      setInterval(renderLiveClockUi, 1000);
+
+      async function checkCalendarClockOnOpen(silent) {
+        try {
+          const res = await fetch('/api/calendar-schedules/check', { method: 'POST' });
+          if (!res.ok) return;
+          const data = await res.json();
+          if (data.clock) syncServerClock(data.clock);
+          if (Array.isArray(data.rules)) {
+            state.calendarRules = data.rules;
+            renderCalendarView();
+          }
+          if (Array.isArray(data.triggeredIds) && data.triggeredIds.length > 0) {
+            showToast('success', 'Jadwal Kalender Aktif', data.triggeredIds.length + ' jadwal kalender otomatis dimulai sesuai jam sistem sekarang.', 6000);
+          } else if (!silent) {
+            showToast('success', 'Jam Terverifikasi', 'Jam sistem & jadwal kalender berhasil disinkronkan.');
+          }
+        } catch (err) {
+          if (!silent) showToast('error', 'Gagal Cek Jam', err.message);
+        }
+      }
+
+      function ruleAppliesToDate(rule, dateKey) {
+        if (!rule || !dateKey) return false;
+        if (dateKey < rule.startDate || dateKey > rule.endDate) return false;
+        const [y, m, d] = dateKey.split('-').map(Number);
+        const dayIdx = new Date(y, m - 1, d, 12, 0, 0, 0).getDay();
+        const days = Array.isArray(rule.daysOfWeek) ? rule.daysOfWeek : [0, 1, 2, 3, 4, 5, 6];
+        return days.includes(dayIdx);
+      }
+
+      function computeTimeWindowLabel(startTime, endTime) {
+        if (!startTime || !endTime) return '';
+        const [sh, sm] = startTime.split(':').map(Number);
+        const [eh, em] = endTime.split(':').map(Number);
+        if (!Number.isFinite(sh) || !Number.isFinite(eh)) return '';
+        const sMin = sh * 60 + sm;
+        const eMin = eh * 60 + em;
+        const diff = eMin > sMin ? (eMin - sMin) : (eMin < sMin ? (1440 - sMin + eMin) : 0);
+        if (diff <= 0) return 'Jam mulai dan selesai tidak boleh sama';
+        const h = Math.floor(diff / 60);
+        const m = diff % 60;
+        const overnight = eMin < sMin ? ' (lintas tengah malam)' : '';
+        return 'Durasi aktif per hari: ' + (h > 0 ? h + ' jam ' : '') + (m > 0 ? m + ' menit' : '') + ' (' + diff + ' menit)' + overnight;
+      }
+
+      function updateCalendarDurationPreview() {
+        if (!elCalDurationPreview || !elCalStartTime || !elCalEndTime) return;
+        elCalDurationPreview.textContent = computeTimeWindowLabel(elCalStartTime.value, elCalEndTime.value);
+      }
+
+      function populateCalendarFormOptions() {
+        if (!elCalAccountSelect || !elCalTemplateSelect) return;
+        const prevAcc = elCalAccountSelect.value || getSelectedAccountId();
+        elCalAccountSelect.innerHTML = '';
+        for (const acc of (state.accounts || [])) {
+          const opt = document.createElement('option');
+          opt.value = acc.id;
+          opt.textContent = acc.name + ' (' + acc.id + ')';
+          elCalAccountSelect.appendChild(opt);
+        }
+        if (prevAcc && state.accounts.some(a => a.id === prevAcc)) {
+          elCalAccountSelect.value = prevAcc;
+        }
+
+        const targetAccId = elCalAccountSelect.value || getSelectedAccountId();
+        const prevTmpl = elCalTemplateSelect.value;
+        elCalTemplateSelect.innerHTML = '';
+        const allowed = (state.templates || []).filter(t => !t.accountId || t.accountId === targetAccId);
+        for (const t of allowed) {
+          const opt = document.createElement('option');
+          opt.value = t.id;
+          opt.textContent = t.name + ' [' + t.id + ']';
+          elCalTemplateSelect.appendChild(opt);
+        }
+        if (prevTmpl && allowed.some(t => t.id === prevTmpl)) {
+          elCalTemplateSelect.value = prevTmpl;
+        } else if (allowed.length > 0) {
+          const accExclusive = allowed.find(t => t.accountId === targetAccId);
+          elCalTemplateSelect.value = (accExclusive || allowed[0]).id;
+        }
+      }
+
+      function buildCalRuleCard(rule) {
+        const card = document.createElement('div');
+        card.className = 'cal-rule-card';
+
+        const head = document.createElement('div');
+        head.className = 'cal-rule-head';
+        const title = document.createElement('span');
+        title.className = 'cal-rule-title';
+        title.textContent = rule.label || rule.templateId;
+
+        const badges = document.createElement('div');
+        badges.className = 'account-badges';
+        const accBadge = document.createElement('span');
+        accBadge.className = 'status-tag';
+        accBadge.textContent = getAccountDisplayName(rule.accountId);
+        const stateBadge = document.createElement('span');
+        stateBadge.className = 'status-tag ' + (rule.enabled ? 'running' : 'warn');
+        stateBadge.textContent = rule.enabled ? 'Aktif' : 'Dijeda';
+        badges.appendChild(accBadge);
+        badges.appendChild(stateBadge);
+        head.appendChild(title);
+        head.appendChild(badges);
+
+        const meta = document.createElement('div');
+        meta.className = 'cal-rule-meta';
+        const dayTxt = (rule.daysOfWeek || []).length === 7
+          ? 'Setiap Hari'
+          : (rule.daysOfWeek || []).map(d => CAL_SHORT_DAYS_ID[d] || '').join(', ');
+        const runsTxt = rule.runs === 0 ? 'Tanpa batas run (stop di jam selesai)' : (rule.runs + ' run/hari');
+        meta.textContent =
+          'Jam: ' + rule.startTime + ' - ' + rule.endTime +
+          ' | Tanggal: ' + rule.startDate + ' s/d ' + rule.endDate +
+          ' | Hari: ' + dayTxt +
+          ' | ' + (rule.kind === 'workflow' ? rule.templateId : rule.kind) +
+          ' (' + runsTxt + ')';
+
+        const actions = document.createElement('div');
+        actions.className = 'btn-group';
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 've-mini-btn';
+        toggleBtn.textContent = rule.enabled ? 'Jeda' : 'Aktifkan';
+        toggleBtn.addEventListener('click', async () => {
+          const res = await fetch('/api/calendar-schedules/' + encodeURIComponent(rule.id), {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: !rule.enabled }),
+          });
+          const data = await res.json();
+          if (res.ok && Array.isArray(data.rules)) {
+            state.calendarRules = data.rules;
+            renderCalendarView();
+          }
+        });
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 've-mini-btn danger';
+        delBtn.textContent = 'Hapus';
+        delBtn.addEventListener('click', async () => {
+          const res = await fetch('/api/calendar-schedules/' + encodeURIComponent(rule.id), { method: 'DELETE' });
+          const data = await res.json();
+          if (res.ok && Array.isArray(data.rules)) {
+            state.calendarRules = data.rules;
+            renderCalendarView();
+            showToast('warn', 'Jadwal Dihapus', 'Aturan "' + (rule.label || rule.templateId) + '" dihapus.');
+          }
+        });
+
+        actions.appendChild(toggleBtn);
+        actions.appendChild(delBtn);
+        card.appendChild(head);
+        card.appendChild(meta);
+        card.appendChild(actions);
+        return card;
+      }
+
+      function renderCalendarView() {
+        if (!elCalGrid) return;
+        const verified = getVerifiedNowDate();
+        const todayKey = toDateKeyLocal(verified);
+        const year = state.calViewYear !== null ? state.calViewYear : verified.getFullYear();
+        const month = state.calViewMonth !== null ? state.calViewMonth : verified.getMonth();
+        const selectedKey = state.calSelectedDateKey || todayKey;
+        const activeAccId = getSelectedAccountId();
+
+        if (elCalMonthTitle) {
+          elCalMonthTitle.textContent = (CAL_MONTH_NAMES_ID[month] || '') + ' ' + year;
+        }
+        if (elBtnCalFilterAll && elBtnCalFilterSelected) {
+          const isAll = state.calFilterScope !== 'selected';
+          elBtnCalFilterAll.className = 'btn btn-compact' + (isAll ? ' btn-primary' : '');
+          elBtnCalFilterAll.setAttribute('aria-pressed', String(isAll));
+          elBtnCalFilterSelected.className = 'btn btn-compact' + (!isAll ? ' btn-primary' : '');
+          elBtnCalFilterSelected.setAttribute('aria-pressed', String(!isAll));
+        }
+
+        const visibleRules = (state.calendarRules || []).filter(r => state.calFilterScope === 'all' || r.accountId === activeAccId);
+        if (elCalRulesCountBadge) {
+          elCalRulesCountBadge.textContent = visibleRules.length + ' aturan';
+        }
+
+        // Compute Monday-first 42-day grid
+        const firstDay = new Date(year, month, 1, 12, 0, 0, 0);
+        const mondayOffset = (firstDay.getDay() + 6) % 7;
+        const gridStart = new Date(year, month, 1 - mondayOffset, 12, 0, 0, 0);
+
+        elCalGrid.innerHTML = '';
+        for (let i = 0; i < 42; i++) {
+          const cellDate = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i, 12, 0, 0, 0);
+          const cellKey = toDateKeyLocal(cellDate);
+          const isOutside = cellDate.getMonth() !== month;
+          const isToday = cellKey === todayKey;
+          const isSelected = cellKey === selectedKey;
+
+          const cellBtn = document.createElement('button');
+          cellBtn.type = 'button';
+          cellBtn.className = 'cal-cell' + (isOutside ? ' is-outside' : '') + (isToday ? ' is-today' : '') + (isSelected ? ' is-selected' : '');
+          cellBtn.addEventListener('click', () => {
+            state.calSelectedDateKey = cellKey;
+            renderCalendarView();
+          });
+
+          const cHead = document.createElement('div');
+          cHead.className = 'cal-cell-head';
+          const numEl = document.createElement('span');
+          numEl.className = 'cal-day-num';
+          numEl.textContent = String(cellDate.getDate());
+          cHead.appendChild(numEl);
+          if (isToday) {
+            const tTag = document.createElement('span');
+            tTag.className = 'cal-today-tag';
+            tTag.textContent = 'Hari Ini';
+            cHead.appendChild(tTag);
+          }
+          cellBtn.appendChild(cHead);
+
+          const matching = visibleRules.filter(r => ruleAppliesToDate(r, cellKey));
+          if (matching.length > 0) {
+            const chips = document.createElement('div');
+            chips.className = 'cal-chips';
+            matching.slice(0, 2).forEach(r => {
+              const chip = document.createElement('span');
+              const isDone = r.lastTriggeredDateKey === cellKey;
+              chip.className = 'cal-chip' + (!r.enabled ? ' disabled' : (isDone ? ' done' : ''));
+              chip.textContent = r.startTime + '-' + r.endTime + ' ' + r.accountId;
+              chips.appendChild(chip);
+            });
+            if (matching.length > 2) {
+              const more = document.createElement('span');
+              more.className = 'cal-more-chip';
+              more.textContent = '+' + (matching.length - 2) + ' lagi';
+              chips.appendChild(more);
+            }
+            cellBtn.appendChild(chips);
+          }
+
+          elCalGrid.appendChild(cellBtn);
+        }
+
+        if (elCalSelectedDateTitle) {
+          elCalSelectedDateTitle.textContent = 'Jadwal pada ' + selectedKey + (selectedKey === todayKey ? ' (Hari Ini)' : '');
+        }
+        if (elCalDayRulesList) {
+          elCalDayRulesList.innerHTML = '';
+          const dayRules = visibleRules.filter(r => ruleAppliesToDate(r, selectedKey));
+          if (dayRules.length === 0) {
+            elCalDayRulesList.innerHTML = '<p class="field-hint" style="margin:0;">Tidak ada jadwal pada tanggal ini.</p>';
+          } else {
+            dayRules.forEach(r => elCalDayRulesList.appendChild(buildCalRuleCard(r)));
+          }
+        }
+        if (elCalAllRulesList) {
+          elCalAllRulesList.innerHTML = '';
+          if (visibleRules.length === 0) {
+            elCalAllRulesList.innerHTML = '<p class="field-hint" style="margin:0;">Belum ada jadwal kalender. Gunakan formulir di kanan untuk membuat jadwal harian, mingguan, atau 1 bulan penuh.</p>';
+          } else {
+            visibleRules.forEach(r => elCalAllRulesList.appendChild(buildCalRuleCard(r)));
+          }
+        }
+        renderLiveClockUi();
+      }
+
+      if (elBtnCalSyncClock) {
+        elBtnCalSyncClock.addEventListener('click', () => checkCalendarClockOnOpen(false));
+      }
+      if (elBtnCalBackOps) {
+        elBtnCalBackOps.addEventListener('click', () => activateMainView('ops', false));
+      }
+      if (elBtnCalPrev) {
+        elBtnCalPrev.addEventListener('click', () => {
+          const v = getVerifiedNowDate();
+          const curY = state.calViewYear !== null ? state.calViewYear : v.getFullYear();
+          const curM = state.calViewMonth !== null ? state.calViewMonth : v.getMonth();
+          const d = new Date(curY, curM - 1, 1, 12, 0, 0, 0);
+          state.calViewYear = d.getFullYear();
+          state.calViewMonth = d.getMonth();
+          renderCalendarView();
+        });
+      }
+      if (elBtnCalNext) {
+        elBtnCalNext.addEventListener('click', () => {
+          const v = getVerifiedNowDate();
+          const curY = state.calViewYear !== null ? state.calViewYear : v.getFullYear();
+          const curM = state.calViewMonth !== null ? state.calViewMonth : v.getMonth();
+          const d = new Date(curY, curM + 1, 1, 12, 0, 0, 0);
+          state.calViewYear = d.getFullYear();
+          state.calViewMonth = d.getMonth();
+          renderCalendarView();
+        });
+      }
+      if (elBtnCalToday) {
+        elBtnCalToday.addEventListener('click', () => {
+          const v = getVerifiedNowDate();
+          state.calViewYear = v.getFullYear();
+          state.calViewMonth = v.getMonth();
+          state.calSelectedDateKey = toDateKeyLocal(v);
+          renderCalendarView();
+        });
+      }
+      if (elBtnCalFilterAll) {
+        elBtnCalFilterAll.addEventListener('click', () => {
+          state.calFilterScope = 'all';
+          renderCalendarView();
+        });
+      }
+      if (elBtnCalFilterSelected) {
+        elBtnCalFilterSelected.addEventListener('click', () => {
+          state.calFilterScope = 'selected';
+          renderCalendarView();
+        });
+      }
+      if (elCalAccountSelect) {
+        elCalAccountSelect.addEventListener('change', populateCalendarFormOptions);
+      }
+      if (elCalKindSelect) {
+        elCalKindSelect.addEventListener('change', () => {
+          if (elCalTemplateWrap) elCalTemplateWrap.classList.toggle('hidden', elCalKindSelect.value !== 'workflow');
+        });
+      }
+      if (elCalStartTime) elCalStartTime.addEventListener('change', updateCalendarDurationPreview);
+      if (elCalEndTime) elCalEndTime.addEventListener('change', updateCalendarDurationPreview);
+      updateCalendarDurationPreview();
+
+      document.querySelectorAll('[data-cal-range]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const mode = btn.getAttribute('data-cal-range');
+          const v = getVerifiedNowDate();
+          const startKey = toDateKeyLocal(v);
+          let endKey = startKey;
+          if (mode === '7d') endKey = addDaysToDateKey(startKey, 6);
+          else if (mode === '14d') endKey = addDaysToDateKey(startKey, 13);
+          else if (mode === '30d') endKey = addDaysToDateKey(startKey, 29);
+          else if (mode === 'month') {
+            endKey = toDateKeyLocal(new Date(v.getFullYear(), v.getMonth() + 1, 0, 12, 0, 0, 0));
+          }
+          if (elCalStartDate) elCalStartDate.value = startKey;
+          if (elCalEndDate) elCalEndDate.value = endKey;
+        });
+      });
+
+      document.querySelectorAll('[data-cal-days]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const mode = btn.getAttribute('data-cal-days');
+          if (!elCalDaysPills) return;
+          elCalDaysPills.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+            const val = Number(cb.value);
+            if (mode === 'all') cb.checked = true;
+            else if (mode === 'weekdays') cb.checked = val >= 1 && val <= 5;
+            else if (mode === 'weekend') cb.checked = val === 0 || val === 6;
+          });
+        });
+      });
+
+      if (elCalCpuDietCheck && elCalWindowedCheck) {
+        elCalCpuDietCheck.addEventListener('change', () => {
+          if (elCalCpuDietCheck.checked) {
+            elCalWindowedCheck.checked = false;
+            elCalWindowedCheck.disabled = true;
+          } else {
+            elCalWindowedCheck.disabled = false;
+          }
+        });
+      }
+
+      if (elCalCreateForm) {
+        elCalCreateForm.addEventListener('submit', async ev => {
+          ev.preventDefault();
+          hideNotice(elCalFormNotice);
+          const daysOfWeek = elCalDaysPills
+            ? Array.from(elCalDaysPills.querySelectorAll('input[type="checkbox"]:checked')).map(cb => Number(cb.value))
+            : [0, 1, 2, 3, 4, 5, 6];
+          const payload = {
+            accountId: elCalAccountSelect ? elCalAccountSelect.value : getSelectedAccountId(),
+            kind: elCalKindSelect ? elCalKindSelect.value : 'workflow',
+            templateId: elCalTemplateSelect ? elCalTemplateSelect.value : '',
+            label: elCalLabelInput ? elCalLabelInput.value.trim() : '',
+            startDate: elCalStartDate ? elCalStartDate.value : '',
+            endDate: elCalEndDate ? elCalEndDate.value : '',
+            startTime: elCalStartTime ? elCalStartTime.value : '17:00',
+            endTime: elCalEndTime ? elCalEndTime.value : '20:00',
+            daysOfWeek,
+            runs: elCalRunsInput ? Number(elCalRunsInput.value || 0) : 0,
+            windowed: elCalWindowedCheck ? elCalWindowedCheck.checked : true,
+            cpuDiet: elCalCpuDietCheck ? elCalCpuDietCheck.checked : false,
+            autoCatchUp: elCalCatchUpCheck ? elCalCatchUpCheck.checked : true,
+          };
+          try {
+            const res = await fetch('/api/calendar-schedules', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Gagal menyimpan jadwal kalender.');
+            if (data.clock) syncServerClock(data.clock);
+            if (Array.isArray(data.rules)) {
+              state.calendarRules = data.rules;
+              renderCalendarView();
+            }
+            showNotice(elCalFormNotice, 'success', 'Jadwal "' + data.rule.label + '" tersimpan (' + data.rule.startDate + ' s/d ' + data.rule.endDate + ').');
+            showToast('success', 'Jadwal Kalender Disimpan', data.rule.startTime + '-' + data.rule.endTime + ' untuk ' + getAccountDisplayName(data.rule.accountId));
+          } catch (err) {
+            showNotice(elCalFormNotice, 'error', err.message);
+          }
+        });
+      }
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && Date.now() - state.lastVisibilityCheckAt > 60000) {
+          state.lastVisibilityCheckAt = Date.now();
+          checkCalendarClockOnOpen(true);
+        }
+      });
+
+      function renderResumeCheckpointBanner() {
+        if (!elResumeCheckpointBanner || !elResumeCheckpointText) return;
+        const activeId = getSelectedAccountId();
+        const job = getJobFor(activeId);
+        const cp = state.checkpointsByAccount ? state.checkpointsByAccount[activeId] : null;
+        if (!cp || cp.status !== 'IN_BATTLE' || (job && job.running)) {
+          elResumeCheckpointBanner.classList.add('hidden');
+          return;
+        }
+        const when = cp.updatedAt ? formatShortTimestamp(cp.updatedAt) : '';
+        const stepPos = Math.min(cp.totalSteps || 1, Math.max(1, (cp.activeStepIndex || 0) + 1));
+        elResumeCheckpointText.textContent =
+          'Sesi battle terakhir terhenti di tengah jalan (' + (cp.templateName || cp.templateId) +
+          ' | Turn ' + (cp.currentTurn || 1) + ' | Step ' + stepPos + '/' + (cp.totalSteps || 1) +
+          (when ? (' | ' + when) : '') + '). Klik Lanjutkan Sesi Terakhir untuk menyambung langsung dari titik reset.';
+        elResumeCheckpointBanner.classList.remove('hidden');
+      }
+
+      if (elBtnResumeCheckpoint) {
+        elBtnResumeCheckpoint.addEventListener('click', async () => {
+          const activeId = getSelectedAccountId();
+          const cp = state.checkpointsByAccount ? state.checkpointsByAccount[activeId] : null;
+          if (!cp) return;
+          if (cp.templateId && elTemplateSelect && Array.from(elTemplateSelect.options).some(o => o.value === cp.templateId)) {
+            elTemplateSelect.value = cp.templateId;
+            renderTemplateMeta();
+          }
+          const { runs, durationMinutes } = resolveStopParams();
+          const windowed = elWindowedCheck ? elWindowedCheck.checked : true;
+          const cpuDiet = elCpuDiet ? elCpuDiet.checked : false;
+          try {
+            const res = await fetch('/api/run', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                kind: 'workflow',
+                accountId: activeId,
+                templateId: cp.templateId,
+                runs: runs > 0 ? runs : 0,
+                durationMinutes,
+                windowed,
+                cpuDiet,
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Gagal melanjutkan sesi terakhir.');
+            renderJobState(data.job);
+            showNotice(elRunnerNotice, 'success', 'Melanjutkan sesi terakhir "' + (cp.templateName || cp.templateId) + '" dari titik checkpoint.');
+          } catch (err) {
+            showNotice(elRunnerNotice, 'error', err.message);
+          }
+        });
+      }
+
+      if (elBtnDismissCheckpoint) {
+        elBtnDismissCheckpoint.addEventListener('click', async () => {
+          const activeId = getSelectedAccountId();
+          try {
+            const res = await fetch('/api/checkpoint/clear', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ accountId: activeId }),
+            });
+            const data = await res.json();
+            if (data.checkpointsByAccount) state.checkpointsByAccount = data.checkpointsByAccount;
+            renderResumeCheckpointBanner();
+          } catch {}
+        });
+      }
+
       // Boot
       activateLeftTab(state.activeLeftTab, false);
-      Promise.all([loadState(), loadTemplates()]).then(() => {
+      activateMainView(state.activeMainView, false);
+      Promise.all([loadState(), loadTemplates(), loadAnalytics(true), checkCalendarClockOnOpen(true)]).then(() => {
+        populateCalendarFormOptions();
+        renderCalendarView();
         loadRunnerPrefsForAccount(getSelectedAccountId());
         syncWindowedLockWithCpuDiet();
         applyRunningInputLocks(isCurrentAccountRunning());

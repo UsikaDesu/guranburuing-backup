@@ -19,6 +19,7 @@ const LOGS_DIR = path.join(ROOT_DIR, 'logs');
 const ENV_PATH = path.join(ROOT_DIR, '.env');
 const ACCOUNT_SETTINGS_PATH = path.join(ROOT_DIR, 'data', 'dashboard-account-settings.json');
 const ACCOUNT_STATS_PATH = path.join(ROOT_DIR, 'data', 'dashboard-account-stats.json');
+const CALENDAR_SCHEDULES_PATH = path.join(ROOT_DIR, 'data', 'dashboard-calendar-schedules.json');
 const DASHBOARD_HTML_PATH = path.join(ROOT_DIR, 'public', 'dashboard.html');
 
 export interface LogEntry {
@@ -59,6 +60,39 @@ export interface ScheduledJobState {
   runs: number; // 0 = infinite
   durationMinutes: number;
   windowed: boolean;
+}
+
+export interface ServerClockInfo {
+  nowMs: number;
+  iso: string;
+  dateKey: string;
+  timeStr: string;
+  dateLabelId: string;
+  shortDateLabelId: string;
+  timezone: string;
+  utcOffsetMinutes: number;
+  utcOffsetLabel: string;
+}
+
+export interface CalendarScheduleRule {
+  id: string;
+  accountId: string;
+  kind: 'workflow' | 'daily' | 'daily-host';
+  templateId: string;
+  label: string;
+  startDate: string;
+  endDate: string;
+  startTime: string;
+  endTime: string;
+  daysOfWeek: number[];
+  runs: number;
+  windowed: boolean;
+  cpuDiet: boolean;
+  autoCatchUp: boolean;
+  enabled: boolean;
+  createdAt: number;
+  lastTriggeredDateKey: string | null;
+  lastTriggeredAt: number | null;
 }
 
 export interface EditableSettings {
@@ -121,6 +155,9 @@ const scheduleStates = new Map<string, ScheduledJobState>();
 const statsCache = new Map<string, AccountLifetimeStats>();
 const sseClients = new Set<FastifyReply>();
 let statsInitialized = false;
+let calendarSchedules: CalendarScheduleRule[] = [];
+let calendarSchedulesLoaded = false;
+let calendarSchedulerTimer: ReturnType<typeof setInterval> | null = null;
 
 function createEmptyClickStats(): AccountClickStats {
   return {
@@ -322,6 +359,7 @@ function recordSessionStartStat(accountId: string): void {
   const st = getOrCreateAccountStats(accountId);
   st.totalSessions += 1;
   persistAllAccountStats();
+  invalidateAnalyticsCache();
   broadcastEvent('stats', { accountId, stats: st, statsByAccount: getAllStatsRecord() });
 }
 
@@ -334,6 +372,7 @@ function recordRunCompletedStat(accountId: string, durationMs: number): void {
   st.activeMsSinceLastCaptcha += safeDur;
   st.lastRunAt = Date.now();
   persistAllAccountStats();
+  invalidateAnalyticsCache();
   broadcastEvent('stats', { accountId, stats: st, statsByAccount: getAllStatsRecord() });
 }
 
@@ -358,7 +397,654 @@ function recordCaptchaStat(accountId: string, templateId: string | null): void {
   st.runsSinceLastCaptcha = 0;
   st.activeMsSinceLastCaptcha = 0;
   persistAllAccountStats();
+  invalidateAnalyticsCache();
   broadcastEvent('stats', { accountId, stats: st, statsByAccount: getAllStatsRecord() });
+}
+
+interface AnalyticsHourlyBucket {
+  hourKey: string;
+  hourLabel: string;
+  runs: number;
+  success: number;
+  failed: number;
+  captcha: number;
+  avgDurationSec: number;
+}
+
+interface AnalyticsDailyBucket {
+  dateKey: string;
+  dateLabel: string;
+  runs: number;
+  success: number;
+  failed: number;
+  captcha: number;
+  activeMs: number;
+  activeMin: number;
+}
+
+interface AnalyticsDurationPoint {
+  runNumber: number;
+  timeStr: string;
+  durationSec: number;
+  status: string;
+  templateName: string;
+  ts: number;
+}
+
+interface AnalyticsPresetRow {
+  name: string;
+  runs: number;
+  avgDurationSec: number;
+  successRatePct: number;
+  pct: number;
+}
+
+interface AccountAnalyticsPayload {
+  accountId: string;
+  summary: {
+    totalRuns: number;
+    todayRuns: number;
+    todayActiveMs: number;
+    lastHourRuns: number;
+    paceRunsPerHour: number;
+    avgCycleSec: number;
+    avgDurationSec: number;
+    fastestDurationSec: number;
+    winRatePct: number | null;
+    totalActiveMs: number;
+    totalSessions: number;
+    totalCaptchas: number;
+    runsSinceLastCaptcha: number;
+    activeMsSinceLastCaptcha: number;
+    lastCaptchaAt: number | null;
+    lastRunAt: number | null;
+  };
+  outcomes: {
+    success: number;
+    failed: number;
+    captcha: number;
+    total: number;
+  };
+  hourly24h: AnalyticsHourlyBucket[];
+  daily7d: AnalyticsDailyBucket[];
+  recentDurations: AnalyticsDurationPoint[];
+  presetBreakdown: AnalyticsPresetRow[];
+}
+
+interface AccountComparisonRow {
+  id: string;
+  name: string;
+  running: boolean;
+  cdpPort: number;
+  todayRuns: number;
+  totalRuns: number;
+  totalActiveMs: number;
+  avgDurationSec: number;
+  totalCaptchas: number;
+  winRatePct: number | null;
+}
+
+interface AnalyticsResponse {
+  generatedAt: number;
+  byAccount: Record<string, AccountAnalyticsPayload>;
+  accountComparison: AccountComparisonRow[];
+  totals: {
+    todayRuns: number;
+    totalRuns: number;
+    totalActiveMs: number;
+    totalCaptchas: number;
+    runningAccounts: number;
+    totalAccounts: number;
+  };
+}
+
+let analyticsCache: { builtAt: number; data: AnalyticsResponse } | null = null;
+
+function invalidateAnalyticsCache(): void {
+  analyticsCache = null;
+}
+
+const SHORT_MONTH_NAMES_ID = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+const DAY_NAMES_ID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+const SHORT_DAY_NAMES_ID = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+
+function toLocalDateKey(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function toLocalHourKey(d: Date): string {
+  const dateKey = toLocalDateKey(d);
+  const hh = String(d.getHours()).padStart(2, '0');
+  return `${dateKey}T${hh}`;
+}
+
+function formatDateShortId(d: Date): string {
+  return `${d.getDate()} ${SHORT_MONTH_NAMES_ID[d.getMonth()] || ''}`;
+}
+
+function getServerClockInfo(nowMs = Date.now()): ServerClockInfo {
+  const d = new Date(nowMs);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  const dayIdx = d.getDay();
+  const shortMonth = SHORT_MONTH_NAMES_ID[d.getMonth()] || '';
+  const offsetMin = -d.getTimezoneOffset();
+  const sign = offsetMin >= 0 ? '+' : '-';
+  const absOffset = Math.abs(offsetMin);
+  const offH = String(Math.floor(absOffset / 60)).padStart(2, '0');
+  const offM = String(absOffset % 60).padStart(2, '0');
+  let timezone = 'Local';
+  try {
+    timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local';
+  } catch {}
+  return {
+    nowMs,
+    iso: d.toISOString(),
+    dateKey: toLocalDateKey(d),
+    timeStr: `${hh}:${mm}:${ss}`,
+    dateLabelId: `${DAY_NAMES_ID[dayIdx] || ''}, ${d.getDate()} ${shortMonth} ${d.getFullYear()}`,
+    shortDateLabelId: `${SHORT_DAY_NAMES_ID[dayIdx] || ''}, ${d.getDate()} ${shortMonth} ${d.getFullYear()}`,
+    timezone,
+    utcOffsetMinutes: offsetMin,
+    utcOffsetLabel: `UTC${sign}${offH}:${offM}`,
+  };
+}
+
+function isValidDateKey(s: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number);
+  const dt = new Date(y, m - 1, d, 12, 0, 0, 0);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+
+function parseTimeToMinutes(s: string): number | null {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(s.trim());
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function computeWindowDurationMinutes(startTime: string, endTime: string): number {
+  const startMin = parseTimeToMinutes(startTime);
+  const endMin = parseTimeToMinutes(endTime);
+  if (startMin === null || endMin === null) return 0;
+  if (endMin > startMin) return endMin - startMin;
+  if (endMin < startMin) return 1440 - startMin + endMin;
+  return 0;
+}
+
+function parseLocalDateKeyAtMinutes(dateKey: string, totalMinutes: number): number {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const hh = Math.floor(totalMinutes / 60);
+  const mm = totalMinutes % 60;
+  return new Date(y, m - 1, d, hh, mm, 0, 0).getTime();
+}
+
+function normalizeCalendarScheduleRule(raw: any): CalendarScheduleRule | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || '').trim();
+  const accountId = String(raw.accountId || '').trim();
+  const startDate = String(raw.startDate || '').trim();
+  const endDate = String(raw.endDate || '').trim();
+  const startTime = String(raw.startTime || '').trim();
+  const endTime = String(raw.endTime || '').trim();
+  if (!id || !accountId || !isValidDateKey(startDate) || !isValidDateKey(endDate)) return null;
+  if (computeWindowDurationMinutes(startTime, endTime) <= 0) return null;
+  const kind: 'workflow' | 'daily' | 'daily-host' =
+    raw.kind === 'daily' || raw.kind === 'daily-host' ? raw.kind : 'workflow';
+  const rawDays: unknown[] = Array.isArray(raw.daysOfWeek) ? raw.daysOfWeek : [0, 1, 2, 3, 4, 5, 6];
+  const daysOfWeek: number[] = Array.from(
+    new Set(rawDays.map((v: unknown) => Number(v)).filter((n: number) => Number.isInteger(n) && n >= 0 && n <= 6))
+  ).sort((a: number, b: number) => a - b);
+  return {
+    id,
+    accountId,
+    kind,
+    templateId: String(raw.templateId || (kind === 'workflow' ? '' : kind)).trim(),
+    label: String(raw.label || raw.templateId || 'Jadwal Bot').trim(),
+    startDate,
+    endDate,
+    startTime,
+    endTime,
+    daysOfWeek: daysOfWeek.length > 0 ? daysOfWeek : [0, 1, 2, 3, 4, 5, 6],
+    runs: Math.max(0, Math.floor(Number(raw.runs || 0) || 0)),
+    windowed: typeof raw.windowed === 'boolean' ? raw.windowed : true,
+    cpuDiet: Boolean(raw.cpuDiet),
+    autoCatchUp: typeof raw.autoCatchUp === 'boolean' ? raw.autoCatchUp : true,
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
+    createdAt: Number(raw.createdAt || Date.now()) || Date.now(),
+    lastTriggeredDateKey: typeof raw.lastTriggeredDateKey === 'string' ? raw.lastTriggeredDateKey : null,
+    lastTriggeredAt: typeof raw.lastTriggeredAt === 'number' ? raw.lastTriggeredAt : null,
+  };
+}
+
+function ensureCalendarSchedulesLoaded(): void {
+  if (calendarSchedulesLoaded) return;
+  calendarSchedulesLoaded = true;
+  if (!fs.existsSync(CALENDAR_SCHEDULES_PATH)) {
+    calendarSchedules = [];
+    return;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(CALENDAR_SCHEDULES_PATH, 'utf-8'));
+    const list: unknown[] = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.rules) ? parsed.rules : []);
+    calendarSchedules = list
+      .map((item: unknown) => normalizeCalendarScheduleRule(item))
+      .filter((x: CalendarScheduleRule | null): x is CalendarScheduleRule => Boolean(x));
+  } catch {
+    calendarSchedules = [];
+  }
+}
+
+function persistCalendarSchedules(): void {
+  try {
+    const dir = path.dirname(CALENDAR_SCHEDULES_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(CALENDAR_SCHEDULES_PATH, JSON.stringify(calendarSchedules, null, 2) + '\n', 'utf-8');
+  } catch {}
+}
+
+function getCalendarSchedules(): CalendarScheduleRule[] {
+  ensureCalendarSchedulesLoaded();
+  return calendarSchedules;
+}
+
+function getAllCheckpointsRecord(): Record<string, any> {
+  const accounts = AccountRegistry.loadAccounts();
+  const out: Record<string, any> = {};
+  const now = Date.now();
+  for (const acc of accounts) {
+    const safeId = String(acc.id || 'acc1').replace(/[^a-zA-Z0-9_-]/g, '') || 'acc1';
+    const cpPath = path.join(ROOT_DIR, 'data', `workflow-checkpoint-${safeId}.json`);
+    if (!fs.existsSync(cpPath)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(cpPath, 'utf-8'));
+      if (parsed && parsed.status === 'IN_BATTLE' && now - Number(parsed.updatedAt || 0) < 12 * 3600_000) {
+        out[acc.id] = parsed;
+      }
+    } catch {}
+  }
+  return out;
+}
+
+function buildAnalyticsSnapshot(): AnalyticsResponse {
+  const now = Date.now();
+  if (analyticsCache && now - analyticsCache.builtAt < 3000) {
+    const cached = analyticsCache.data;
+    let runningCount = 0;
+    const updatedComparison = cached.accountComparison.map(row => {
+      const liveJob = jobStates.get(row.id);
+      const isRunning = Boolean(liveJob && liveJob.running);
+      if (isRunning) runningCount += 1;
+      return { ...row, running: isRunning };
+    });
+    return {
+      ...cached,
+      accountComparison: updatedComparison,
+      totals: {
+        ...cached.totals,
+        runningAccounts: runningCount,
+      },
+    };
+  }
+
+  const accounts = AccountRegistry.loadAccounts();
+  const allStats = getAllStatsRecord();
+
+  // Build rolling 24h and 7d key skeletons in local time
+  const hourKeys: Array<{ hourKey: string; hourLabel: string }> = [];
+  const nowDate = new Date(now);
+  const currentHourStart = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate(),
+    nowDate.getHours(),
+    0,
+    0,
+    0
+  );
+  for (let i = 23; i >= 0; i--) {
+    const d = new Date(currentHourStart.getTime() - i * 3600_000);
+    hourKeys.push({
+      hourKey: toLocalHourKey(d),
+      hourLabel: `${String(d.getHours()).padStart(2, '0')}:00`,
+    });
+  }
+  const hourKeySet = new Set(hourKeys.map(h => h.hourKey));
+
+  const dayKeys: Array<{ dateKey: string; dateLabel: string }> = [];
+  const todayStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate(), 0, 0, 0, 0);
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(todayStart.getTime() - i * 86400_000);
+    dayKeys.push({
+      dateKey: toLocalDateKey(d),
+      dateLabel: formatDateShortId(d),
+    });
+  }
+  const dayKeySet = new Set(dayKeys.map(d => d.dateKey));
+  const todayKey = dayKeys[dayKeys.length - 1]?.dateKey || toLocalDateKey(nowDate);
+
+  interface AccAccumulator {
+    hourly: Map<string, { runs: number; success: number; failed: number; captcha: number; durSum: number; durCount: number }>;
+    daily: Map<string, { runs: number; success: number; failed: number; captcha: number; activeMs: number }>;
+    presets: Map<string, { runs: number; success: number; durSum: number; durCount: number }>;
+    durations: AnalyticsDurationPoint[];
+    lastHourRuns: number;
+    todayRuns: number;
+    todayActiveMs: number;
+    loggedRuns: number;
+    allDurSum: number;
+    allDurCount: number;
+    outcomes: { success: number; failed: number; captcha: number };
+  }
+
+  const accMap = new Map<string, AccAccumulator>();
+  const getOrCreateAcc = (accountId: string): AccAccumulator => {
+    let acc = accMap.get(accountId);
+    if (!acc) {
+      acc = {
+        hourly: new Map(),
+        daily: new Map(),
+        presets: new Map(),
+        durations: [],
+        lastHourRuns: 0,
+        todayRuns: 0,
+        todayActiveMs: 0,
+        loggedRuns: 0,
+        allDurSum: 0,
+        allDurCount: 0,
+        outcomes: { success: 0, failed: 0, captcha: 0 },
+      };
+      accMap.set(accountId, acc);
+    }
+    return acc;
+  };
+
+  for (const a of accounts) {
+    getOrCreateAcc(a.id);
+  }
+  for (const id of Object.keys(allStats)) {
+    getOrCreateAcc(id);
+  }
+
+  if (fs.existsSync(LOGS_DIR)) {
+    let files: string[] = [];
+    try {
+      files = fs.readdirSync(LOGS_DIR).filter(f => f.startsWith('workflow-') && f.endsWith('.jsonl')).sort();
+    } catch {
+      files = [];
+    }
+
+    for (const file of files) {
+      try {
+        const content = fs.readFileSync(path.join(LOGS_DIR, file), 'utf-8');
+        const lines = content.split(/\r?\n/);
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          let rec: any;
+          try {
+            rec = JSON.parse(trimmed);
+          } catch {
+            continue;
+          }
+          const accId = String(rec.accountId || '').trim();
+          if (!accId) continue;
+
+          const acc = getOrCreateAcc(accId);
+          const status = String(rec.status || 'SUCCESS').toUpperCase();
+          const isCaptcha = status === 'CAPTCHA';
+          const isSuccess = status === 'SUCCESS';
+          const isFailed = !isCaptcha && !isSuccess;
+          const durMs = Math.max(0, Number(rec.durationMs || 0) || 0);
+          const ts = rec.timestamp ? Date.parse(rec.timestamp) : 0;
+          const validTs = Number.isFinite(ts) && ts > 0;
+          const templateName = String(rec.templateName || 'Workflow').trim() || 'Workflow';
+
+          if (isCaptcha) acc.outcomes.captcha += 1;
+          else if (isSuccess) acc.outcomes.success += 1;
+          else acc.outcomes.failed += 1;
+
+          if (!isCaptcha) {
+            acc.loggedRuns += 1;
+            if (durMs > 0) {
+              acc.allDurSum += durMs;
+              acc.allDurCount += 1;
+            }
+            const pRow = acc.presets.get(templateName) || { runs: 0, success: 0, durSum: 0, durCount: 0 };
+            pRow.runs += 1;
+            if (isSuccess) pRow.success += 1;
+            if (durMs > 0) {
+              pRow.durSum += durMs;
+              pRow.durCount += 1;
+            }
+            acc.presets.set(templateName, pRow);
+
+            if (validTs && durMs >= 1000) {
+              acc.durations.push({
+                runNumber: Math.max(0, Number(rec.runNumber || 0) || 0),
+                timeStr: String(rec.timeStr || ''),
+                durationSec: Number((durMs / 1000).toFixed(1)),
+                status,
+                templateName,
+                ts,
+              });
+            }
+          }
+
+          if (validTs) {
+            const d = new Date(ts);
+            const hKey = toLocalHourKey(d);
+            const dKey = toLocalDateKey(d);
+
+            if (!isCaptcha && now - ts <= 3600_000) {
+              acc.lastHourRuns += 1;
+            }
+            if (dKey === todayKey) {
+              if (!isCaptcha) acc.todayRuns += 1;
+              acc.todayActiveMs += durMs;
+            }
+
+            if (hourKeySet.has(hKey)) {
+              const hb = acc.hourly.get(hKey) || { runs: 0, success: 0, failed: 0, captcha: 0, durSum: 0, durCount: 0 };
+              if (isCaptcha) {
+                hb.captcha += 1;
+              } else {
+                hb.runs += 1;
+                if (isSuccess) hb.success += 1;
+                else hb.failed += 1;
+                if (durMs > 0) {
+                  hb.durSum += durMs;
+                  hb.durCount += 1;
+                }
+              }
+              acc.hourly.set(hKey, hb);
+            }
+
+            if (dayKeySet.has(dKey)) {
+              const db = acc.daily.get(dKey) || { runs: 0, success: 0, failed: 0, captcha: 0, activeMs: 0 };
+              if (isCaptcha) {
+                db.captcha += 1;
+              } else {
+                db.runs += 1;
+                if (isSuccess) db.success += 1;
+                else db.failed += 1;
+              }
+              db.activeMs += durMs;
+              acc.daily.set(dKey, db);
+            }
+          }
+        }
+      } catch {}
+    }
+  }
+
+  const byAccount: Record<string, AccountAnalyticsPayload> = {};
+  const accountComparison: AccountComparisonRow[] = [];
+  let totalsTodayRuns = 0;
+  let totalsTotalRuns = 0;
+  let totalsActiveMs = 0;
+  let totalsCaptchas = 0;
+  let runningAccounts = 0;
+
+  const accountIds = Array.from(accMap.keys());
+  for (const accId of accountIds) {
+    const acc = accMap.get(accId)!;
+    const st = allStats[accId] || createEmptyAccountStats();
+
+    acc.durations.sort((a, b) => a.ts - b.ts);
+    const recentDurations = acc.durations.slice(-40);
+
+    let avgDurationSec = 0;
+    let fastestDurationSec = 0;
+    if (recentDurations.length > 0) {
+      const sumSec = recentDurations.reduce((sum, pt) => sum + pt.durationSec, 0);
+      avgDurationSec = Number((sumSec / recentDurations.length).toFixed(1));
+      fastestDurationSec = Number(Math.min(...recentDurations.map(pt => pt.durationSec)).toFixed(1));
+    } else if (acc.allDurCount > 0) {
+      avgDurationSec = Number((acc.allDurSum / acc.allDurCount / 1000).toFixed(1));
+    }
+
+    const cycleDeltas: number[] = [];
+    for (let i = 1; i < recentDurations.length; i++) {
+      const deltaSec = (recentDurations[i].ts - recentDurations[i - 1].ts) / 1000;
+      const minRealistic = Math.max(5, recentDurations[i].durationSec * 0.8);
+      if (deltaSec >= minRealistic && deltaSec <= 300) {
+        cycleDeltas.push(deltaSec);
+      }
+    }
+    let avgCycleSec = 0;
+    if (cycleDeltas.length >= 2) {
+      const sorted = [...cycleDeltas].sort((a, b) => a - b);
+      const med = sorted[Math.floor(sorted.length / 2)];
+      const filtered = cycleDeltas.filter(d => d <= med * 2.5);
+      const source = filtered.length > 0 ? filtered : cycleDeltas;
+      avgCycleSec = Number((source.reduce((s, d) => s + d, 0) / source.length).toFixed(1));
+    } else if (avgDurationSec > 0) {
+      avgCycleSec = Number((avgDurationSec + 2.5).toFixed(1));
+    }
+
+    const paceRunsPerHour = avgCycleSec > 0 ? Number((3600 / avgCycleSec).toFixed(1)) : 0;
+    const outcomeDenom = acc.outcomes.success + acc.outcomes.failed;
+    const winRatePct = outcomeDenom > 0 ? Number(((acc.outcomes.success / outcomeDenom) * 100).toFixed(1)) : null;
+
+    const hourly24h: AnalyticsHourlyBucket[] = hourKeys.map(h => {
+      const hb = acc.hourly.get(h.hourKey);
+      return {
+        hourKey: h.hourKey,
+        hourLabel: h.hourLabel,
+        runs: hb ? hb.runs : 0,
+        success: hb ? hb.success : 0,
+        failed: hb ? hb.failed : 0,
+        captcha: hb ? hb.captcha : 0,
+        avgDurationSec: hb && hb.durCount > 0 ? Number((hb.durSum / hb.durCount / 1000).toFixed(1)) : 0,
+      };
+    });
+
+    const daily7d: AnalyticsDailyBucket[] = dayKeys.map(d => {
+      const db = acc.daily.get(d.dateKey);
+      const activeMs = db ? db.activeMs : 0;
+      return {
+        dateKey: d.dateKey,
+        dateLabel: d.dateLabel,
+        runs: db ? db.runs : 0,
+        success: db ? db.success : 0,
+        failed: db ? db.failed : 0,
+        captcha: db ? db.captcha : 0,
+        activeMs,
+        activeMin: Math.round(activeMs / 60000),
+      };
+    });
+
+    const presetBreakdown: AnalyticsPresetRow[] = Array.from(acc.presets.entries())
+      .map(([name, row]) => ({
+        name,
+        runs: row.runs,
+        avgDurationSec: row.durCount > 0 ? Number((row.durSum / row.durCount / 1000).toFixed(1)) : 0,
+        successRatePct: row.runs > 0 ? Math.round((row.success / row.runs) * 100) : 0,
+        pct: acc.loggedRuns > 0 ? Math.round((row.runs / acc.loggedRuns) * 100) : 0,
+      }))
+      .sort((a, b) => b.runs - a.runs)
+      .slice(0, 6);
+
+    const totalRuns = Math.max(st.totalRuns, acc.loggedRuns);
+    const totalActiveMs = Math.max(st.totalActiveMs, acc.allDurSum);
+    const totalCaptchas = Math.max(st.totalCaptchas, acc.outcomes.captcha);
+
+    byAccount[accId] = {
+      accountId: accId,
+      summary: {
+        totalRuns,
+        todayRuns: acc.todayRuns,
+        todayActiveMs: acc.todayActiveMs,
+        lastHourRuns: acc.lastHourRuns,
+        paceRunsPerHour,
+        avgCycleSec,
+        avgDurationSec,
+        fastestDurationSec,
+        winRatePct,
+        totalActiveMs,
+        totalSessions: st.totalSessions,
+        totalCaptchas,
+        runsSinceLastCaptcha: st.runsSinceLastCaptcha,
+        activeMsSinceLastCaptcha: st.activeMsSinceLastCaptcha,
+        lastCaptchaAt: st.lastCaptchaAt,
+        lastRunAt: st.lastRunAt,
+      },
+      outcomes: {
+        success: acc.outcomes.success,
+        failed: acc.outcomes.failed,
+        captcha: acc.outcomes.captcha,
+        total: acc.outcomes.success + acc.outcomes.failed + acc.outcomes.captcha,
+      },
+      hourly24h,
+      daily7d,
+      recentDurations,
+      presetBreakdown,
+    };
+
+    const meta = accounts.find(a => a.id === accId);
+    const liveJob = jobStates.get(accId);
+    const isRunning = Boolean(liveJob && liveJob.running);
+    if (isRunning) runningAccounts += 1;
+    totalsTodayRuns += acc.todayRuns;
+    totalsTotalRuns += totalRuns;
+    totalsActiveMs += totalActiveMs;
+    totalsCaptchas += totalCaptchas;
+
+    accountComparison.push({
+      id: accId,
+      name: meta ? meta.name : accId,
+      running: isRunning,
+      cdpPort: meta ? meta.cdpPort : 0,
+      todayRuns: acc.todayRuns,
+      totalRuns,
+      totalActiveMs,
+      avgDurationSec,
+      totalCaptchas,
+      winRatePct,
+    });
+  }
+
+  const data: AnalyticsResponse = {
+    generatedAt: now,
+    byAccount,
+    accountComparison,
+    totals: {
+      todayRuns: totalsTodayRuns,
+      totalRuns: totalsTotalRuns,
+      totalActiveMs: totalsActiveMs,
+      totalCaptchas: totalsCaptchas,
+      runningAccounts,
+      totalAccounts: accountComparison.length,
+    },
+  };
+
+  analyticsCache = { builtAt: now, data };
+  return data;
 }
 
 function flushClickStats(accountId: string): void {
@@ -1987,6 +2673,36 @@ async function startDashboardServer(): Promise<void> {
       settings: settingsByAccount[defaultId] || getSettingsForAccount(defaultId),
       stats: statsByAccount[defaultId] || getOrCreateAccountStats(defaultId),
       logsCount: getOrCreateLogBuffer(defaultId).length,
+      serverClock: getServerClockInfo(),
+      calendarSchedules: getCalendarSchedules(),
+      checkpointsByAccount: getAllCheckpointsRecord(),
+    };
+  });
+
+  app.post('/api/checkpoint/clear', async (req: FastifyRequest) => {
+    const body = (req.body as any) || {};
+    const accountId = String(body.accountId || 'acc1').trim();
+    const safeId = accountId.replace(/[^a-zA-Z0-9_-]/g, '') || 'acc1';
+    const cpPath = path.join(ROOT_DIR, 'data', `workflow-checkpoint-${safeId}.json`);
+    try {
+      if (fs.existsSync(cpPath)) fs.unlinkSync(cpPath);
+    } catch {}
+    return { success: true, accountId, checkpointsByAccount: getAllCheckpointsRecord() };
+  });
+
+  app.get('/api/clock', async () => {
+    return { clock: getServerClockInfo() };
+  });
+
+  app.get('/api/analytics', async (req: FastifyRequest) => {
+    const queryAccountId = String((req.query as any)?.accountId || '').trim();
+    const snap = buildAnalyticsSnapshot();
+    const accounts = AccountRegistry.loadAccounts();
+    const selectedAccountId = queryAccountId || accounts.find(a => a.enabled)?.id || accounts[0]?.id || 'acc1';
+    return {
+      ...snap,
+      selectedAccountId,
+      account: snap.byAccount[selectedAccountId] || null,
     };
   });
 
@@ -2230,6 +2946,7 @@ async function startDashboardServer(): Promise<void> {
       HEADLESS: windowed ? 'false' : 'true',
       GBF_STOP_AT_MS: stopAt ? String(stopAt) : '',
       GBF_STOP_SIGNAL_FILE: stopSignalPath,
+      GBF_TEMPLATE_ID: templateId,
       GBF_CLICK_TELEMETRY: '1',
     };
 
@@ -2363,6 +3080,221 @@ async function startDashboardServer(): Promise<void> {
 
     return { ok: true, job: st };
   }
+
+  function evaluateCalendarSchedules(reason: 'startup' | 'tick' | 'panel_open'): string[] {
+    const rules = getCalendarSchedules();
+    const now = Date.now();
+    const nowDate = new Date(now);
+    const todayKey = toLocalDateKey(nowDate);
+    const yesterdayKey = toLocalDateKey(new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - 1));
+    const triggeredIds: string[] = [];
+
+    for (const rule of rules) {
+      if (!rule.enabled) continue;
+      const startMin = parseTimeToMinutes(rule.startTime);
+      const endMin = parseTimeToMinutes(rule.endTime);
+      const durMin = computeWindowDurationMinutes(rule.startTime, rule.endTime);
+      if (startMin === null || endMin === null || durMin <= 0) continue;
+
+      const candidateKeys = endMin < startMin ? [yesterdayKey, todayKey] : [todayKey];
+      for (const occKey of candidateKeys) {
+        if (occKey < rule.startDate || occKey > rule.endDate) continue;
+        const [oy, om, od] = occKey.split('-').map(Number);
+        const occDay = new Date(oy, om - 1, od, 12, 0, 0, 0).getDay();
+        if (!rule.daysOfWeek.includes(occDay)) continue;
+        if (rule.lastTriggeredDateKey === occKey) continue;
+
+        const windowStartMs = parseLocalDateKeyAtMinutes(occKey, startMin);
+        const windowEndMs = windowStartMs + durMin * 60_000;
+        if (now < windowStartMs || now >= windowEndMs - 60_000) continue;
+
+        if (now - windowStartMs > 120_000 && !rule.autoCatchUp) continue;
+
+        const st = getOrCreateJobState(rule.accountId);
+        if (st.running && activeProcs.has(rule.accountId)) continue;
+
+        const remainingMinutes = Math.max(1, Math.min(1440, Math.round((windowEndMs - now) / 60_000)));
+        rule.lastTriggeredDateKey = occKey;
+        rule.lastTriggeredAt = now;
+        persistCalendarSchedules();
+
+        const launched = launchJobNow({
+          kind: rule.kind,
+          accountId: rule.accountId,
+          templateId: rule.templateId,
+          runs: rule.runs,
+          durationMinutes: remainingMinutes,
+          windowed: rule.windowed,
+          cpuDiet: rule.cpuDiet,
+        });
+        if (launched.ok) {
+          appendLog(
+            rule.accountId,
+            'system',
+            `[Dashboard] [Kalender] [${rule.accountId}] Menjalankan jadwal "${rule.label}" (${rule.startTime}-${rule.endTime}, sisa ${remainingMinutes} menit, pemicu: ${reason}).`
+          );
+          triggeredIds.push(rule.id);
+        } else {
+          appendLog(
+            rule.accountId,
+            'stderr',
+            `[Dashboard] [Kalender] [${rule.accountId}] Jadwal "${rule.label}" gagal dimulai: ${launched.error}`
+          );
+        }
+        break;
+      }
+    }
+
+    if (triggeredIds.length > 0) {
+      broadcastEvent('calendar_schedules', {
+        rules: getCalendarSchedules(),
+        clock: getServerClockInfo(),
+      });
+    }
+    return triggeredIds;
+  }
+
+  app.get('/api/calendar-schedules', async () => {
+    return {
+      clock: getServerClockInfo(),
+      rules: getCalendarSchedules(),
+    };
+  });
+
+  app.post('/api/calendar-schedules/check', async () => {
+    const triggeredIds = evaluateCalendarSchedules('panel_open');
+    return {
+      clock: getServerClockInfo(),
+      rules: getCalendarSchedules(),
+      triggeredIds,
+    };
+  });
+
+  app.post('/api/calendar-schedules', async (req: FastifyRequest, reply: FastifyReply) => {
+    const body = (req.body as any) || {};
+    const validated = validateLaunchParams({
+      kind: body.kind,
+      accountId: body.accountId,
+      templateId: body.templateId,
+      runs: body.runs ?? 0,
+      durationMinutes: 0,
+      windowed: body.windowed,
+      cpuDiet: typeof body.cpuDiet === 'boolean' ? body.cpuDiet : undefined,
+    });
+    if (!validated.ok) {
+      reply.code(validated.status);
+      return { error: validated.error };
+    }
+
+    const startDate = String(body.startDate || '').trim();
+    const endDate = String(body.endDate || '').trim();
+    const startTime = String(body.startTime || '').trim();
+    const endTime = String(body.endTime || '').trim();
+
+    if (!isValidDateKey(startDate) || !isValidDateKey(endDate)) {
+      reply.code(400);
+      return { error: 'Tanggal mulai dan tanggal selesai harus berformat YYYY-MM-DD yang valid.' };
+    }
+    if (endDate < startDate) {
+      reply.code(400);
+      return { error: 'Tanggal selesai tidak boleh lebih awal dari tanggal mulai.' };
+    }
+
+    const durMin = computeWindowDurationMinutes(startTime, endTime);
+    if (durMin <= 0) {
+      reply.code(400);
+      return { error: 'Jam mulai dan jam selesai harus valid dan tidak boleh sama.' };
+    }
+
+    const rawDays: unknown[] = Array.isArray(body.daysOfWeek) ? body.daysOfWeek : [0, 1, 2, 3, 4, 5, 6];
+    const daysOfWeek: number[] = Array.from(
+      new Set(rawDays.map((v: unknown) => Number(v)).filter((n: number) => Number.isInteger(n) && n >= 0 && n <= 6))
+    ).sort((a: number, b: number) => a - b);
+    if (daysOfWeek.length === 0) {
+      reply.code(400);
+      return { error: 'Pilih minimal 1 hari aktif dalam seminggu.' };
+    }
+
+    const label = String(body.label || '').trim() || validated.templateId;
+    const rule: CalendarScheduleRule = {
+      id: `cal_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      accountId: validated.account.id,
+      kind: validated.kind,
+      templateId: validated.templateId,
+      label,
+      startDate,
+      endDate,
+      startTime,
+      endTime,
+      daysOfWeek,
+      runs: validated.runs,
+      windowed: validated.windowed,
+      cpuDiet: validated.cpuDiet,
+      autoCatchUp: typeof body.autoCatchUp === 'boolean' ? body.autoCatchUp : true,
+      enabled: true,
+      createdAt: Date.now(),
+      lastTriggeredDateKey: null,
+      lastTriggeredAt: null,
+    };
+
+    const rules = getCalendarSchedules();
+    rules.push(rule);
+    persistCalendarSchedules();
+
+    const triggeredIds = evaluateCalendarSchedules('panel_open');
+    const latestRules = getCalendarSchedules();
+    const clock = getServerClockInfo();
+    broadcastEvent('calendar_schedules', { rules: latestRules, clock });
+    appendLog(
+      validated.account.id,
+      'system',
+      `[Dashboard] [Kalender] [${validated.account.id}] Jadwal baru "${rule.label}" (${rule.startDate} s/d ${rule.endDate}, ${rule.startTime}-${rule.endTime}) disimpan.`
+    );
+
+    return { success: true, rule, rules: latestRules, clock, triggeredIds };
+  });
+
+  app.patch('/api/calendar-schedules/:id', async (req: FastifyRequest, reply: FastifyReply) => {
+    const id = String((req.params as any)?.id || '').trim();
+    const body = (req.body as any) || {};
+    const rules = getCalendarSchedules();
+    const rule = rules.find(r => r.id === id);
+    if (!rule) {
+      reply.code(404);
+      return { error: 'Jadwal kalender tidak ditemukan.' };
+    }
+    if (typeof body.enabled === 'boolean') {
+      rule.enabled = body.enabled;
+    }
+    if (typeof body.autoCatchUp === 'boolean') {
+      rule.autoCatchUp = body.autoCatchUp;
+    }
+    persistCalendarSchedules();
+    if (rule.enabled) {
+      evaluateCalendarSchedules('panel_open');
+    }
+    const latestRules = getCalendarSchedules();
+    const clock = getServerClockInfo();
+    broadcastEvent('calendar_schedules', { rules: latestRules, clock });
+    return { success: true, rule, rules: latestRules, clock };
+  });
+
+  app.delete('/api/calendar-schedules/:id', async (req: FastifyRequest, reply: FastifyReply) => {
+    const id = String((req.params as any)?.id || '').trim();
+    const rules = getCalendarSchedules();
+    const idx = rules.findIndex(r => r.id === id);
+    if (idx === -1) {
+      reply.code(404);
+      return { error: 'Jadwal kalender tidak ditemukan.' };
+    }
+    const [removed] = rules.splice(idx, 1);
+    persistCalendarSchedules();
+    const latestRules = getCalendarSchedules();
+    const clock = getServerClockInfo();
+    broadcastEvent('calendar_schedules', { rules: latestRules, clock });
+    appendLog(removed.accountId, 'system', `[Dashboard] [Kalender] [${removed.accountId}] Jadwal "${removed.label}" dihapus.`);
+    return { success: true, id, rules: latestRules, clock };
+  });
 
   app.post('/api/run', async (req: FastifyRequest, reply: FastifyReply) => {
     const body = (req.body as any) || {};
@@ -3012,6 +3944,7 @@ async function startDashboardServer(): Promise<void> {
       appendLog(account.id, 'system', `[Dashboard] [${account.id}] Statistik akun direset ke 0 oleh pengguna.`);
     }
     persistAllAccountStats();
+    invalidateAnalyticsCache();
     const statsByAccount = getAllStatsRecord();
     broadcastEvent('stats', { accountId: account.id, stats: updated, statsByAccount });
     return { success: true, accountId: account.id, scope, stats: updated, statsByAccount };
@@ -3046,6 +3979,8 @@ async function startDashboardServer(): Promise<void> {
         statsByAccount: getAllStatsRecord(),
         recorders: getAllRecordersRecord(),
         logsByAccount: getAllLogsRecord(150),
+        serverClock: getServerClockInfo(),
+        calendarSchedules: getCalendarSchedules(),
       })}\n\n`
     );
 
@@ -3070,13 +4005,20 @@ async function startDashboardServer(): Promise<void> {
   const host = process.env.DASHBOARD_HOST || '0.0.0.0';
 
   await app.listen({ port, host });
+  const startupClock = getServerClockInfo();
   console.log('========================================================================');
   console.log('       Granblue Fantasy Local Control Dashboard (Web UI)                ');
   console.log('========================================================================');
   console.log(`  URL Lokal : http://localhost:${port}`);
+  console.log(`  Waktu     : ${startupClock.dateLabelId} | ${startupClock.timeStr} (${startupClock.utcOffsetLabel})`);
   console.log(`  Templates : ${listTemplateSummaries().length} file JSON terdeteksi`);
   console.log('  Tekan Ctrl+C untuk menutup server dashboard.');
   console.log('========================================================================');
+
+  evaluateCalendarSchedules('startup');
+  calendarSchedulerTimer = setInterval(() => {
+    evaluateCalendarSchedules('tick');
+  }, 10_000);
 
   let shuttingDown = false;
   const shutdown = async () => {
@@ -3092,6 +4034,11 @@ async function startDashboardServer(): Promise<void> {
       process.exit(0);
     }, 1500);
     if (typeof forceExitTimer.unref === 'function') forceExitTimer.unref();
+
+    if (calendarSchedulerTimer) {
+      clearInterval(calendarSchedulerTimer);
+      calendarSchedulerTimer = null;
+    }
 
     for (const accId of Array.from(macroRecorders.keys())) {
       await stopMacroRecorder(accId).catch(() => null);

@@ -38,6 +38,8 @@ data/.active-captcha-prompt.json
 data/bf-vps-monitor-state.json
 data/dashboard-account-settings.json
 data/dashboard-account-stats.json
+data/dashboard-calendar-schedules.json
+data/workflow-checkpoint-*.json
 data/.stop-after-run-*.flag
 .test-*
 

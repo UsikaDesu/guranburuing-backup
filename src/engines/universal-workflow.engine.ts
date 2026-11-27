@@ -38,7 +38,8 @@ import {
   QuestNavigationService,
   RoutineExecutionService,
   UniversalTelemetryService,
-  StepExecutionMonitorService
+  StepExecutionMonitorService,
+  BattleCheckpointService
 } from './universal/index.js';
 
 export interface WorkflowLoopOptions {
@@ -60,6 +61,11 @@ export class UniversalWorkflowEngine {
   public telemetry: UniversalTelemetryService;
   public stepMonitor: StepExecutionMonitorService;
   public finderSlotConfigurator: FinderSlotConfiguratorService;
+  private checkpointService = new BattleCheckpointService();
+  private templateId: string;
+  private pendingResumeStepIndex: number | null = null;
+  private reconnectDetected = false;
+  private recentCheckpointActions: string[] = [];
 
   constructor(
     private _page: Page,
@@ -67,6 +73,9 @@ export class UniversalWorkflowEngine {
     private template: WorkflowTemplate,
     private accountId: string
   ) {
+    this.templateId =
+      String(process.env.GBF_TEMPLATE_ID || '').trim() ||
+      template.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
     const accConfig = AccountRegistry.getAccountById(this.accountId);
     const playerName = accConfig?.name || this.accountId;
 
@@ -236,6 +245,111 @@ export class UniversalWorkflowEngine {
     this.ctx.updatePage(newPage);
     this.screenDiagnostic.updatePage(newPage);
     this.telemetry.setupResponseListener();
+    this.reconnectDetected = true;
+    console.log(`[Workflow] [${this.accountId}] 🔄 Koneksi browser pulih setelah sleep/disconnect. Menyiapkan pemulihan titik terakhir...`);
+  }
+
+  private async saveLiveBattleCheckpoint(
+    runNumber: number,
+    activeStepIndex: number,
+    lastCompletedStepIndex: number
+  ): Promise<void> {
+    try {
+      const live = await this.checkpointService.inspectLiveBattle(this.page);
+      const step = this.template.steps[activeStepIndex];
+      const stepCode = step ? String(step.code || step.action || '') : null;
+      BattleCheckpointService.saveCheckpoint({
+        accountId: this.accountId,
+        templateId: this.templateId,
+        templateName: this.template.name,
+        questUrl: this.template.questUrl || '',
+        questId:
+          live.questId ||
+          (this.template.questId ? String(this.template.questId) : null) ||
+          BattleCheckpointService.extractQuestIdFromUrl(this.template.questUrl),
+        status: 'IN_BATTLE',
+        raidId: live.raidId || (this.ctx.state.currentRaidId && this.ctx.state.currentRaidId !== 'N/A' ? this.ctx.state.currentRaidId : null),
+        battleHash: live.hash || null,
+        bossName: live.bossName || this.template.targetEnemy || null,
+        runNumber,
+        currentTurn: live.turn || this.ctx.state.currentTurn || 1,
+        currentWave: live.wave || 1,
+        lastCompletedStepIndex,
+        activeStepIndex,
+        totalSteps: this.template.steps.length,
+        lastStepCode: stepCode,
+        recentActions: this.recentCheckpointActions.slice(-8),
+        updatedAt: Date.now(),
+      });
+    } catch {}
+  }
+
+  private async prepareStartupMidBattleResume(): Promise<void> {
+    try {
+      if (await this.sentinel.inspectForVerification()) {
+        console.warn('[Workflow] 🛑 CAPTCHA detected on startup. Skipping mid-battle resume to preserve puzzle for operator.');
+        return;
+      }
+
+      const clickedRestartModal = await this.page.evaluate(() => {
+        const pop = document.querySelector('.popRestartQuest, .pop-usual.pop-show, .pop-usual');
+        if (pop && (pop as HTMLElement).offsetParent !== null) {
+          const txt = String(pop.textContent || '').toLowerCase();
+          if (txt.includes('in progress') || txt.includes('再開') || txt.includes('続ける') || pop.classList.contains('popRestartQuest')) {
+            const ok = pop.querySelector('.btn-usual-ok, .btn-ok, .btn-settle') as HTMLElement | null;
+            if (ok && ok.offsetParent !== null) {
+              ok.click();
+              return true;
+            }
+          }
+        }
+        return false;
+      }).catch(() => false);
+
+      if (clickedRestartModal) {
+        await this.combatResolution.waitForBattleToMount(10000);
+      }
+
+      let liveBattle = await this.checkpointService.inspectLiveBattle(this.page);
+      if (liveBattle.hasNetworkError) {
+        console.log(`[Workflow] [${this.accountId}] 🔄 Network error popup detected on startup. Reloading page...`);
+        await this.checkpointService.dismissNetworkErrorAndReload(this.page);
+        await this.combatResolution.waitForBattleToMount(8000);
+        liveBattle = await this.checkpointService.inspectLiveBattle(this.page);
+      }
+
+      if (liveBattle.isCombat && !liveBattle.isDead) {
+        const checkpoint = BattleCheckpointService.readCheckpoint(this.accountId);
+        const recentLogPreset = BattleCheckpointService.readRecentWorkflowLogPreset(this.accountId);
+        const decision = BattleCheckpointService.evaluateResumeMatch({
+          checkpoint,
+          recentLogPreset,
+          liveBattle,
+          template: this.template,
+          templateId: this.templateId,
+        });
+
+        if (decision.canResume) {
+          console.log(
+            `[Workflow] [Resume] ✅ ${decision.reason}. Melanjutkan battle aktif (Turn ${liveBattle.turn || 1}, Boss: ${liveBattle.bossName || 'Unknown'}) dari Step ${decision.startStepIndex + 1}/${this.template.steps.length}.`
+          );
+          this.pendingResumeStepIndex = decision.startStepIndex;
+          this.recentCheckpointActions = checkpoint?.recentActions ? [...checkpoint.recentActions] : [];
+          return;
+        }
+
+        console.log(
+          `[Workflow] [Resume] ⚠️ ${decision.reason}. Membersihkan battle lama sebelum memulai preset "${this.template.name}"...`
+        );
+        await this.prepareStartupMidBattleResume();
+        BattleCheckpointService.markCompleted(this.accountId);
+        return;
+      }
+
+      await this.prepareStartupMidBattleResume();
+    } catch {
+      await this.prepareStartupMidBattleResume();
+    }
   }
 
   public async ensureViewportAndMobile(): Promise<void> {
@@ -398,7 +512,7 @@ export class UniversalWorkflowEngine {
     console.log(`Workflow Log:         ${workflowLogPath}`);
     console.log(`========================================================================\n`);
 
-    await this.combatResolution.resolveLingeringState();
+    await this.prepareStartupMidBattleResume();
 
     const shouldCheckPendingBattles = isAssistRaid && !this.isSoloQuest() && !this.isGuildWarQuest();
     if (shouldCheckPendingBattles) {
@@ -462,23 +576,35 @@ export class UniversalWorkflowEngine {
         accountId: this.accountId
       }, true);
 
-      // Phase 1: Navigation / Supporter selection
+      // Phase 1: Navigation / Supporter selection (or direct mid-battle checkpoint resume)
       let started = false;
-      if (this.template.mode === 'routine') {
-        started = true;
-        if (this.template.questUrl) {
-          await this.routineExecution.navigateIfNeeded(this.template.questUrl);
+      let resumeStartStep = 0;
+      if (this.pendingResumeStepIndex !== null) {
+        const live = await this.checkpointService.inspectLiveBattle(this.page);
+        if (live.isCombat && !live.isDead) {
+          started = true;
+          resumeStartStep = this.pendingResumeStepIndex;
         }
-      } else {
-        try {
-          started = await this.questNavigation.selectSupporterAndStartQuest(autoReplenishAp, autoReplenishEp, activeLogPath, totalCompleted);
-        } catch (startErr: any) {
-          console.warn(`[Workflow] Error during quest navigation: ${startErr.message}`);
-          if (String(startErr?.message || '').includes('timed out') && typeof (this.page as any)?.__recycleTab === 'function') {
-            console.warn('[Workflow] ♻️ Protocol timeout during quest navigation. Recycling browser tab to clear wedged renderer...');
-            await (this.page as any).__recycleTab(this.template.questUrl).catch(() => null);
+        this.pendingResumeStepIndex = null;
+      }
+
+      if (!started) {
+        if (this.template.mode === 'routine') {
+          started = true;
+          if (this.template.questUrl) {
+            await this.routineExecution.navigateIfNeeded(this.template.questUrl);
           }
-          started = false;
+        } else {
+          try {
+            started = await this.questNavigation.selectSupporterAndStartQuest(autoReplenishAp, autoReplenishEp, activeLogPath, totalCompleted);
+          } catch (startErr: any) {
+            console.warn(`[Workflow] Error during quest navigation: ${startErr.message}`);
+            if (String(startErr?.message || '').includes('timed out') && typeof (this.page as any)?.__recycleTab === 'function') {
+              console.warn('[Workflow] ♻️ Protocol timeout during quest navigation. Recycling browser tab to clear wedged renderer...');
+              await (this.page as any).__recycleTab(this.template.questUrl).catch(() => null);
+            }
+            started = false;
+          }
         }
       }
 
@@ -544,7 +670,7 @@ export class UniversalWorkflowEngine {
       }, true);
 
       // Phase 2: Execute step pipeline
-      const pipelineSuccess = await this.executeStepPipeline(runNumber);
+      const pipelineSuccess = await this.executeStepPipeline(runNumber, resumeStartStep);
 
       // Phase 3: Result settlement & rewards processing (combat mode only)
       if (this.template.mode !== 'routine') {
@@ -565,6 +691,8 @@ export class UniversalWorkflowEngine {
 
       totalCompleted++;
       this.ctx.state.totalCompletedRuns = totalCompleted;
+      BattleCheckpointService.markCompleted(this.accountId);
+      this.recentCheckpointActions = [];
 
       if (this.ctx.state.stopRequested) {
         console.log(`[Workflow] 🏁 Stop requested (completed ${totalCompleted} run(s)). Concluding workflow.`);
@@ -679,12 +807,18 @@ export class UniversalWorkflowEngine {
     };
   }
 
-  private async executeStepPipeline(runNumber: number): Promise<boolean> {
+  private async executeStepPipeline(runNumber: number, startStepIndex = 0): Promise<boolean> {
     this.ctx.state.currentScore = 0;
     this.ctx.state.currentTurn = 1;
     (this.ctx.state as any).confirmResultExecuted = false;
     (this.ctx.state as any).lastTapReadyAttackConfirmedAt = 0;
     this.stepMonitor.beginRun(runNumber);
+    if (startStepIndex === 0) {
+      this.recentCheckpointActions = [];
+    }
+    await this.saveLiveBattleCheckpoint(runNumber, startStepIndex, startStepIndex - 1);
+    let recoveryAttempts = 0;
+    const MAX_RECOVERIES = 3;
 
     try {
       const firstStepAction = this.template.steps[0]?.code || this.template.steps[0]?.action;
@@ -692,10 +826,12 @@ export class UniversalWorkflowEngine {
         await this.combatResolution.ensureInitialCombatReady();
       }
 
-      for (let i = 0; i < this.template.steps.length; i++) {
+      for (let i = startStepIndex; i < this.template.steps.length; i++) {
         const step = this.template.steps[i];
         this.ctx.state.activeStepNum = i + 1;
         if (this.ctx.state.stopRequested) return false;
+
+        await this.saveLiveBattleCheckpoint(runNumber, i, i - 1);
 
         if (this.template.stopOnCaptcha !== false) {
           await this.sentinel.assertSafe();
@@ -824,7 +960,49 @@ export class UniversalWorkflowEngine {
 
         console.log(`[Run ${runNumber}] Step ${i + 1}/${this.template.steps.length}: ${step.code || step.action}${step.waitForNetwork ? ` (awaiting ${step.waitForNetwork})` : ''}`);
 
-        let success = await this.executeSingleStep(step, i + 1, runNumber);
+        let success = false;
+        let caughtStepError: any = null;
+        try {
+          success = await this.executeSingleStep(step, i + 1, runNumber);
+        } catch (stepErr: any) {
+          caughtStepError = stepErr;
+          success = false;
+        }
+
+        if ((this.reconnectDetected || (caughtStepError && BattleCheckpointService.isConnectionLostError(caughtStepError))) && !this.ctx.state.stopRequested) {
+          if (recoveryAttempts < MAX_RECOVERIES) {
+            recoveryAttempts++;
+            this.reconnectDetected = false;
+            console.warn(`[Workflow] [Recovery ${recoveryAttempts}/${MAX_RECOVERIES}] 🔄 Koneksi terputus di tengah battle. Menunggu halaman siap dan memeriksa posisi terakhir...`);
+            for (let w = 0; w < 12; w++) {
+              const ready = await this.page.evaluate(() => document.readyState === 'complete' || document.readyState === 'interactive').catch(() => false);
+              if (ready) break;
+              await new Promise(r => setTimeout(r, 1000));
+            }
+            if (await this.sentinel.inspectForVerification()) {
+              console.warn('[Workflow] [Recovery] 🛑 CAPTCHA terdeteksi saat pemulihan. Menghentikan pemulihan agar user dapat menyelesaikan CAPTCHA.');
+              return false;
+            }
+            let liveBattle = await this.checkpointService.inspectLiveBattle(this.page);
+            if (liveBattle.hasNetworkError) {
+              await this.checkpointService.dismissNetworkErrorAndReload(this.page);
+              await this.combatResolution.waitForBattleToMount(8000);
+              liveBattle = await this.checkpointService.inspectLiveBattle(this.page);
+            }
+            if (!liveBattle.isCombat || liveBattle.isDead) {
+              console.log(`[Workflow] [Recovery] Battle sudah selesai saat koneksi pulih. Melanjutkan ke Result screen.`);
+              return true;
+            }
+            const cp = BattleCheckpointService.readCheckpoint(this.accountId);
+            const nextIdx = BattleCheckpointService.computeResumeStepIndex(this.template, cp, liveBattle.turn);
+            console.log(`[Workflow] [Recovery ${recoveryAttempts}/${MAX_RECOVERIES}] ✅ Koneksi pulih (Turn ${liveBattle.turn}). Melanjutkan dari Step ${nextIdx + 1}/${this.template.steps.length}...`);
+            i = nextIdx - 1;
+            continue;
+          }
+        }
+        if (caughtStepError && !success) {
+          console.warn(`[Run ${runNumber}] Step ${i + 1} error: ${caughtStepError?.message || caughtStepError}`);
+        }
 
         // Pipeline-Level Enforcer: If a step with ensureCast or retries failed while battle is active,
         // perform an outer self-healing popup/lockout clearance and re-execute the step.
@@ -878,6 +1056,14 @@ export class UniversalWorkflowEngine {
           }
 
           return false;
+        }
+
+        if (success) {
+          this.recentCheckpointActions.push(`Step ${i + 1} (T${this.ctx.state.currentTurn}): ${stepAction} -> OK`);
+          if (this.recentCheckpointActions.length > 8) {
+            this.recentCheckpointActions = this.recentCheckpointActions.slice(-8);
+          }
+          await this.saveLiveBattleCheckpoint(runNumber, i, i);
         }
 
         if (step.delayAfterMs) {
