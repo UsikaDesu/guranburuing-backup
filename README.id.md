@@ -4,6 +4,9 @@
 
 Alat bantu otomasi dan kontrol lokal untuk **Granblue Fantasy (GBF)** menggunakan **Bun** dan **Chrome DevTools Protocol (CDP)**. Semua kontrol utama tersedia di Web Dashboard lokal (`http://localhost:3030`) dengan dukungan multi-akun terpisah, simulasi klik manusia, deteksi CAPTCHA, statistik per akun, dan peta persebaran klik mouse.
 
+> [!WARNING]
+> **Disclaimer (Risiko Ditanggung Sendiri):** Menggunakan bot ini berarti Anda sudah mengetahui dan memahami segala konsekuensi yang mungkin terjadi ke depannya, termasuk verifikasi CAPTCHA, pembatasan akun sementara, hingga penangguhan/ban permanen karena melanggar Ketentuan Layanan Granblue Fantasy / Cygames. Segala hal yang terjadi pada akun, progres, maupun perangkat sepenuhnya ditanggung sendiri oleh pengguna. Pembuat dan kontributor tidak bertanggung jawab atas segala risiko atau kerugian yang timbul.
+
 ---
 
 ## Yang Perlu Disiapkan
@@ -203,6 +206,6 @@ bun run audit:secrets
 
 ## Disclaimer & Lisensi
 
-Alat ini dibuat untuk keperluan edukasi dan otomasi pribadi. Granblue Fantasy adalah merek dagang milik Cygames, Inc. Penggunaan alat otomasi berisiko melanggar ketentuan layanan game; seluruh risiko penggunaan menjadi tanggung jawab pengguna.
+Alat ini dibuat untuk keperluan edukasi dan otomasi pribadi. Granblue Fantasy adalah merek dagang milik Cygames, Inc. Dengan menjalankan atau menggunakan bot ini, Anda dianggap sudah memahami seluruh konsekuensi ke depannya (termasuk pelanggaran Ketentuan Layanan game, munculnya CAPTCHA, pembatasan, hingga ban akun). **Segala hal yang terjadi sepenuhnya ditanggung sendiri oleh pengguna**; pembuat dan kontributor tidak bertanggung jawab atas segala kerugian atau sanksi akun.
 
 Lisensi: [MIT License](./LICENSE).

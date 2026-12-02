@@ -4,6 +4,9 @@
 
 Panduan lanjutan untuk membuat, memodifikasi, dan menguji preset workflow di **GBF Control Panel** (baik lewat **Rekam Rotasi**, **Editor Visual**, maupun **JSON manual**).
 
+> [!WARNING]
+> **Disclaimer (Risiko Ditanggung Sendiri):** Menggunakan bot ini maupun preset apa pun yang dibahas di Wiki ini berarti Anda sudah mengetahui dan memahami segala konsekuensi ke depannya, termasuk verifikasi CAPTCHA, pembatasan akun sementara, hingga ban permanen sesuai Ketentuan Layanan Granblue Fantasy / Cygames. Segala hal yang terjadi sepenuhnya ditanggung sendiri oleh pengguna; pembuat dan kontributor tidak bertanggung jawab atas risiko atau sanksi apa pun.
+
 ## Daftar Isi
 
 1. [3 Cara Membuat Preset](#1-3-cara-membuat-preset)
@@ -19,6 +22,7 @@ Panduan lanjutan untuk membuat, memodifikasi, dan menguji preset workflow di **G
    - [Contoh 6: Quest Multi-Wave (2 Wave)](#contoh-6-quest-multi-wave-2-wave)
 6. [Pengaturan Ritme Klik, Statistik, dan Heatmap](#6-pengaturan-ritme-klik-statistik-dan-heatmap)
 7. [Troubleshooting Cepat](#7-troubleshooting-cepat)
+8. [Alur Logika Pemrosesan Template (Flowchart)](#8-alur-logika-pemrosesan-template-flowchart)
 
 ---
 
@@ -423,7 +427,7 @@ Di tab **Kecepatan** dan tab **Statistik & Peta** pada dashboard:
 - **Execution Mode**:
   - `hybrid` *(disarankan)*: menggerakkan kursor melengkung (Cubic Bézier) ke koordinat acak Gaussian di dalam tombol dengan durasi tahan klik alami.
   - `dom`: tap DOM langsung tanpa gerakan mouse virtual.
-- **Mode Hemat CPU/RAM**: khusus mode Headless, memangkas sprite animasi battle & membatasi cat canvas ke 1 FPS sambil menjaga tombol dan CAPTCHA tetap jelas (menghemat RAM/VGA saat menjalankan 2 akun bersamaan).
+- **Mode Hemat CPU/RAM**: opsi hemat sumber daya khusus mode Headless untuk menekan penggunaan CPU, RAM, dan GPU saat menjalankan beberapa akun bersamaan sambil menjaga tombol penting dan tampilan CAPTCHA tetap jelas.
 - **Peta Persebaran Klik Mouse**:
   - **Peta Layar GBF**: titik putih/biru muda menandakan klik mouse virtual (`Hybrid`), sedangkan titik ungu menandakan tap DOM (`DOM`).
   - **Sebaran Relatif ke Tengah Tombol**: memetakan jarak acak `(dx, dy)` dari pusat tombol. Titik yang menyebar melingkar membuktikan klik tidak menekan 1 piksel mati berulang kali.
@@ -444,3 +448,69 @@ Di tab **Kecepatan** dan tab **Statistik & Peta** pada dashboard:
   bun run audit:secrets
   git push origin custom-dashboard
   ```
+
+---
+
+## 8. Alur Logika Pemrosesan Template (Flowchart)
+
+Secara garis besar, setiap template yang dijalankan melewati alur terstruktur agar eksekusi tetap konsisten, aman terhadap gangguan, dan mudah dipantau.
+
+```mermaid
+flowchart TD
+    A["1. Pilih Template & Target Run"] --> B["2. Validasi Skema & Konfigurasi"]
+    B -->|Tidak Valid| B_ERR["Hentikan & Tampilkan Error Validasi"]
+    B -->|Valid| C["3. Cek Sesi Akun & Checkpoint"]
+
+    C --> D{"Ada Battle Terjeda Sebelumnya?"}
+    D -->|Ya| E["Lanjutkan dari Turn / Step Tersimpan"]
+    D -->|Tidak| F{"Mode Template"}
+
+    F -->|"Solo / Event / GW (combat)"| G["Buka Quest, Cek AP & Pilih Supporter"]
+    F -->|"Raid Finder (assist)"| H["Filter Raid (HP, Pemain, Sisa Waktu, Host Aktif)"]
+    F -->|"Rutinitas Harian (routine)"| R["Jalankan Daftar Tugas Harian"]
+
+    H --> H_OK{"Raid Cocok Ditemukan?"}
+    H_OK -->|Belum| H_WAIT["Jeda Singkat & Cek Ulang"] --> H
+    H_OK -->|Ya| G_RAID["Masuk Raid, Cek EP & Pilih Supporter"]
+
+    G --> I["Verifikasi Party & Deck Pra-Battle"]
+    G_RAID --> I
+    I -->|Tidak Sesuai / Mode Ketat| I_STOP["Batalkan Masuk & Coba Ulang / Berhenti Aman"]
+    I -->|Sesuai| J["Masuk ke Pertempuran"]
+
+    E --> K["4. Loop Eksekusi Step per Turn"]
+    J --> K
+
+    K --> L{"Penjaga Keamanan Aktif"}
+    L -->|"CAPTCHA Terdeteksi"| L_CAP["Jeda Bot & Beri Notifikasi Hingga Selesai"] --> K
+    L -->|"Input Manual Pengguna"| L_USR["Beri Ruang Sementara (Cooldown)"] --> K
+    L -->|"Aman"| M["Jalankan Step Berikutnya (Skill / Summon / Guard / FA / Attack / Reload)"]
+
+    M --> N{"Pertempuran Selesai?"}
+    N -->|"Wave Berikutnya / Masih Berjalan"| K
+    N -->|"Menang / Berakhir"| O["5. Konfirmasi Hasil & Catat Statistik Lokal"]
+
+    R --> O
+    O --> P{"Target Run Tercapai atau Diminta Berhenti?"}
+    P -->|Belum| Q["Jeda Alami Antar Run"] --> C
+    P -->|Ya| Z["Selesai dengan Bersih & Kembali Standby"]
+```
+
+### Ringkasan Tiap Tahap
+
+1. **Validasi Template**:
+   - Sebelum aksi apa pun dimulai, struktur header dan daftar `steps` diperiksa terhadap skema (validitas mode, format URL quest, rentang karakter/skill, serta opsi pengaman seperti `strictSupporter`, `deckPriority`, atau `honorGuard`).
+2. **Cek Sesi & Pemulihan Checkpoint**:
+   - Runner memastikan sesi akun siap dipakai. Jika run sebelumnya terputus di tengah battle (misalnya laptop sleep atau koneksi sempat terputus), mekanisme checkpoint akan melanjutkan dari titik terakhir agar battle tidak terbengkalai.
+3. **Masuk Quest / Raid & Verifikasi Pra-Battle**:
+   - **Mode `combat`**: membuka quest tujuan, menangani pemulihan AP bila diaktifkan, memilih supporter sesuai urutan `supporterPriority` (menolak fallback bila `strictSupporter` aktif), lalu memverifikasi party/deck sebelum mulai.
+   - **Mode `assist`**: menyaring raid yang tersedia berdasarkan kriteria template (rentang HP, jumlah pemain, batas minimum sisa waktu, serta status host aktif) agar raid yang sudah ditinggalkan atau hampir habis waktunya dilewati sebelum menghabiskan EP.
+   - **Mode `routine`**: menjalankan rangkaian aktivitas harian non-combat secara berurutan.
+4. **Eksekusi Battle & Penjaga Keamanan Paralel**:
+   - Setiap step dijalankan berurutan sesuai template Anda (Skill, Summon, Quick Summon, Guard, Potion, pengaturan Ougi, Full Auto / Smart Full Auto, Attack, Reload, atau pengulangan bersyarat).
+   - Selama berjalan, tiga penjaga otomatis selalu aktif:
+     - **Penjaga CAPTCHA**: langsung menjeda otomasi dan mengirim peringatan lewat Dashboard (serta notifikasi eksternal bila diaktifkan) hingga verifikasi diselesaikan.
+     - **Penjaga Intervensi Manual**: memberi jeda singkat setiap kali Anda menggerakkan atau mengklik secara manual agar bot tidak berebut kendali.
+     - **Penjaga Multi-Wave & Hasil Battle**: membedakan perpindahan wave dengan akhir pertempuran sehingga quest multi-wave tidak berhenti terlalu cepat dan hasil battle terselesaikan dengan rapi.
+5. **Penyelesaian Hasil & Siklus Run**:
+   - Setelah battle berakhir, hasil dikonfirmasi, statistik run dan ringkasan drop lokal dicatat, lalu bot menunggu jeda acak alami sebelum memulai run berikutnya sampai target tercapai atau Anda menekan **Stop**.

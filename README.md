@@ -4,6 +4,9 @@
 
 Local automation suite and control panel for **Granblue Fantasy (GBF)** powered by **Bun** and **Chrome DevTools Protocol (CDP)**. All primary controls live in a local Web Dashboard (`http://localhost:3030`) with isolated multi-account support, human-like mouse motor simulation, CAPTCHA detection, per-account statistics, and a real-time mouse click heatmap.
 
+> [!WARNING]
+> **Disclaimer (Use at Your Own Risk):** Using this bot means you fully understand all potential future consequences, including CAPTCHA verification prompts, temporary account restrictions, or permanent account suspension under Granblue Fantasy / Cygames Terms of Service. Everything that happens to your account, progress, or device is borne entirely by you. The author and contributors assume zero responsibility or liability for any loss or sanction resulting from the use of this tool.
+
 ---
 
 ## Prerequisites
@@ -201,6 +204,6 @@ bun run audit:secrets
 
 ## Disclaimer & License
 
-This tool is provided for educational and personal workflow automation purposes. Granblue Fantasy is a registered trademark of Cygames, Inc. Using automation tools may violate the game's Terms of Service; all operational risks rest with the user.
+This tool is provided for educational and personal workflow automation purposes. Granblue Fantasy is a registered trademark of Cygames, Inc. By running or using this bot, you acknowledge that you understand all potential consequences (including violations of the game's Terms of Service, CAPTCHA checks, restrictions, or account bans). **Everything that happens is entirely your own responsibility**; the author and contributors are not liable for any damage, loss, or account action.
 
 License: [MIT License](./LICENSE).

@@ -4,6 +4,9 @@
 
 Detailed reference for creating, editing, and testing workflow presets in **GBF Control Panel** (via **Macro Recorder**, **Visual Editor**, or **manual JSON**).
 
+> [!WARNING]
+> **Disclaimer (Use at Your Own Risk):** Using this bot or any preset documented in this Wiki means you fully understand all potential future consequences, including CAPTCHA checks, temporary restrictions, or permanent account bans under Granblue Fantasy / Cygames Terms of Service. Everything that happens is borne entirely by the user; the author and contributors accept no liability for any account action or loss.
+
 ## Table of Contents
 
 1. [3 Ways to Create Presets](#1-3-ways-to-create-presets)
@@ -19,6 +22,7 @@ Detailed reference for creating, editing, and testing workflow presets in **GBF 
    - [Example 6: Multi-Wave Quest (2 Waves)](#example-6-multi-wave-quest-2-waves)
 6. [Click Rhythm, Statistics, and Heatmap](#6-click-rhythm-statistics-and-heatmap)
 7. [Quick Troubleshooting](#7-quick-troubleshooting)
+8. [How the Bot Processes a Template (Workflow Flowchart)](#8-how-the-bot-processes-a-template-workflow-flowchart)
 
 ---
 
@@ -423,7 +427,7 @@ In the **Speed** (`Kecepatan`) and **Stats & Map** (`Statistik & Peta`) tabs:
 - **Execution Mode**:
   - `hybrid` *(recommended)*: moves the cursor along a Cubic Bezier curve to a Gaussian-sampled point inside the target button with natural press hold times.
   - `dom`: direct DOM tap without virtual mouse movement.
-- **CPU/RAM Saver Mode**: Headless-only option that trims battle sprite animations and caps canvas painting to 1 FPS while keeping buttons and CAPTCHAs crisp (saves RAM/GPU when running multiple accounts).
+- **CPU/RAM Saver Mode**: Headless-only resource-saving option designed to reduce CPU, RAM, and GPU usage when running multiple accounts in parallel while keeping essential controls and CAPTCHA prompts clear.
 - **Mouse Click Heatmap**:
   - **GBF Screen Map**: white/light-cyan dots represent virtual mouse clicks (`Hybrid`), while violet dots represent DOM taps (`DOM`).
   - **Button-Center Offset Spread**: plots `(dx, dy)` relative to each button's center. A circular scatter confirms clicks are randomized rather than hitting a single static pixel.
@@ -444,3 +448,69 @@ In the **Speed** (`Kecepatan`) and **Stats & Map** (`Statistik & Peta`) tabs:
   bun run audit:secrets
   git push origin custom-dashboard
   ```
+
+---
+
+## 8. How the Bot Processes a Template (Workflow Flowchart)
+
+At a high level, every template you run goes through a structured pipeline designed to keep execution deterministic, safe, and resilient to interruptions.
+
+```mermaid
+flowchart TD
+    A["1. Select Template & Target Runs"] --> B["2. Schema & Config Validation"]
+    B -->|Invalid| B_ERR["Abort & Show Validation Error"]
+    B -->|Valid| C["3. Account Session & Checkpoint Check"]
+
+    C --> D{"Interrupted Battle Checkpoint?"}
+    D -->|Yes| E["Resume From Saved Turn / Step"]
+    D -->|No| F{"Template Mode"}
+
+    F -->|"Solo / Event / GW (combat)"| G["Open Quest, Check AP & Pick Supporter"]
+    F -->|"Raid Finder (assist)"| H["Filter Raids (HP, Players, Timer, Active Host)"]
+    F -->|"Daily Chores (routine)"| R["Execute Scheduled Routine Tasks"]
+
+    H --> H_OK{"Matching Raid Found?"}
+    H_OK -->|No| H_WAIT["Short Standby & Re-check"] --> H
+    H_OK -->|Yes| G_RAID["Join Raid, Check EP & Pick Supporter"]
+
+    G --> I["Pre-Battle Party & Deck Verification"]
+    G_RAID --> I
+    I -->|Mismatch / Strict Fail| I_STOP["Cancel Entry & Retry / Stop Safely"]
+    I -->|Verified| J["Enter Battle"]
+
+    E --> K["4. Step-by-Step Combat Loop"]
+    J --> K
+
+    K --> L{"Safety Guards Active"}
+    L -->|"CAPTCHA Detected"| L_CAP["Pause Bot & Notify User Until Solved"] --> K
+    L -->|"User Manual Input"| L_USR["Yield Control Briefly (Cooldown)"] --> K
+    L -->|"All Clear"| M["Execute Next Template Step (Skill / Summon / Guard / FA / Attack / Reload)"]
+
+    M --> N{"Battle Finished?"}
+    N -->|"Next Wave / Still Ongoing"| K
+    N -->|"Victory / Ended"| O["5. Confirm Results & Record Local Stats"]
+
+    R --> O
+    O --> P{"Target Runs Reached or Stop Requested?"}
+    P -->|No| Q["Natural Inter-Run Cooldown"] --> C
+    P -->|Yes| Z["Finish Cleanly & Return to Idle"]
+```
+
+### Stage-by-Stage Overview
+
+1. **Template Validation**:
+   - Before any action begins, the template header and `steps` list are checked against the schema (valid mode, quest URL format, character/skill ranges, and optional guards such as `strictSupporter`, `deckPriority`, or `honorGuard`).
+2. **Session & Recovery Check**:
+   - The runner confirms the selected account is ready. If a previous run was interrupted mid-battle (for example after PC sleep or a temporary disconnect), the checkpoint guard resumes from the saved progress instead of abandoning the fight.
+3. **Quest / Raid Entry & Pre-Battle Verification**:
+   - **Combat mode**: navigates to the configured quest, handles AP recovery if enabled, selects a supporter summon following `supporterPriority` (refusing fallbacks if `strictSupporter` is enabled), and verifies the active party deck before entering.
+   - **Assist mode**: evaluates available raids against template criteria (HP range, player count, minimum remaining time, and active host status) so unsuitable or nearly expired raids are skipped before spending EP.
+   - **Routine mode**: runs multi-step non-combat daily sequences (such as skips, missions, or exchanges) in order.
+4. **Combat Execution & Parallel Safety Guards**:
+   - Steps execute sequentially in the exact order defined by your template (Skills, Summons, Quick Summon, Guard, Potions, Charge Attack toggle, Full Auto / Smart Full Auto, Attack, Reload, or conditional loops).
+   - While running, three protective guards stay active continuously:
+     - **CAPTCHA Guard**: pauses automation immediately and alerts you via the Dashboard (and optional external alerts) until the verification is resolved.
+     - **Manual Intervention Guard**: pauses automated actions briefly whenever you take direct manual control, preventing conflicting inputs.
+     - **Multi-Wave & Outcome Guard**: distinguishes between wave transitions and final battle completion so multi-wave quests are not cut short and finished battles settle cleanly.
+5. **Result Settlement & Run Loop**:
+   - Once a battle finishes, results are confirmed, local run statistics and drop summaries are updated, and the bot waits for a natural randomized cooldown before starting the next run until the target count is reached or you click **Stop**.
