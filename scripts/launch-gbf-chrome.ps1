@@ -227,6 +227,7 @@ if (Test-Path $targetPrefFile) {
             "[*.]mbga.jp,*"
         )
         $nowMs = [string]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+        $nowWebkitUs = [string]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() * 1000 + 11644473600000000)
         foreach ($site in $allowedSites) {
             $settingObj = [PSCustomObject]@{
                 expiration = "0"
@@ -237,9 +238,46 @@ if (Test-Path $targetPrefFile) {
             $prefObj.profile.content_settings.exceptions.cookies | Add-Member -MemberType NoteProperty -Name $site -Value $settingObj -Force
             $prefMod = $true
         }
+        if (-not $prefObj.partition) {
+            $prefObj | Add-Member -MemberType NoteProperty -Name "partition" -Value ([PSCustomObject]@{})
+            $prefMod = $true
+        }
+        if (-not $prefObj.partition.per_host_zoom_levels) {
+            $prefObj.partition | Add-Member -MemberType NoteProperty -Name "per_host_zoom_levels" -Value ([PSCustomObject]@{})
+            $prefMod = $true
+        }
+        if (-not $prefObj.partition.per_host_zoom_levels.x) {
+            $prefObj.partition.per_host_zoom_levels | Add-Member -MemberType NoteProperty -Name "x" -Value ([PSCustomObject]@{})
+            $prefMod = $true
+        }
+        $zoomObj = [PSCustomObject]@{
+            last_modified = $nowWebkitUs
+            zoom_level = 2.223901085741545
+        }
+        $prefObj.partition.per_host_zoom_levels.x | Add-Member -MemberType NoteProperty -Name "game.granbluefantasy.jp" -Value $zoomObj -Force
+        $prefMod = $true
         if ($prefMod) {
             $prefObj | ConvertTo-Json -Depth 32 -Compress | Set-Content $targetPrefFile -NoNewline
         }
+    } catch {}
+} else {
+    try {
+        $prefDir = Split-Path -Parent $targetPrefFile
+        if (-not (Test-Path $prefDir)) { New-Item -ItemType Directory -Force -Path $prefDir | Out-Null }
+        $nowWebkitUs = [string]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() * 1000 + 11644473600000000)
+        $minPref = [PSCustomObject]@{
+            partition = [PSCustomObject]@{
+                per_host_zoom_levels = [PSCustomObject]@{
+                    x = [PSCustomObject]@{
+                        "game.granbluefantasy.jp" = [PSCustomObject]@{
+                            last_modified = $nowWebkitUs
+                            zoom_level = 2.223901085741545
+                        }
+                    }
+                }
+            }
+        }
+        $minPref | ConvertTo-Json -Depth 16 -Compress | Set-Content $targetPrefFile -NoNewline
     } catch {}
 }
 

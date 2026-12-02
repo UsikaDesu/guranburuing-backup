@@ -1,4 +1,6 @@
 // src/engines/universal/battle-checkpoint.service.ts
+// [Fixed] Bagian ini mengatur penyimpanan checkpoint status IN_BATTLE, deteksi disconnect atau sleep,
+// dan penentuan step resume yang presisi saat bot dinyalakan kembali. Verifikasi: tests/unit/battle-checkpoint.test.ts
 import fs from 'fs';
 import path from 'path';
 import { Page } from 'puppeteer-core';

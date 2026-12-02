@@ -21,6 +21,14 @@ export interface EnsureAuthenticatedOptions {
 }
 
 export class AccountAuthManager {
+  private static hasRealCredentials(account: AccountConfig): boolean {
+    const email = String(account.credentials?.email || '').trim();
+    const pass = String(account.credentials?.password || '').trim();
+    if (!email || !pass) return false;
+    if (/example\.com|your-acc/i.test(email) || /^your-acc/i.test(pass)) return false;
+    return true;
+  }
+
   /**
    * Checks if any tab or page in the browser is currently on the Mobage JSSDK redirect URL.
    */
@@ -408,6 +416,27 @@ export class AccountAuthManager {
         const u = safeUrl(p);
         return u.includes('connect.mobage.jp') || u.includes('mbga.jp');
       });
+      const dmmTab = allPages.find(p => {
+        const u = safeUrl(p);
+        return u.includes('accounts.dmm.com') || u.includes('dmm.com/my/-/login');
+      });
+
+      if (
+        dmmTab &&
+        !dmmTab.isClosed() &&
+        !handledCredentialSubmit &&
+        this.hasRealCredentials(account) &&
+        account.service !== 'manual'
+      ) {
+        const hasDmmForm = await dmmTab.evaluate(() => {
+          return !!document.querySelector('#login_id, input[name="login_id"], input[type="email"]');
+        }).catch(() => false);
+        if (hasDmmForm) {
+          handledCredentialSubmit = true;
+          await this.handleDmmLoginForm(dmmTab, account.credentials!.email!, account.credentials!.password!);
+          continue;
+        }
+      }
 
       // 3. Mobage tab handling: Form credentials if unauthenticated, or redirect completion if authenticated
       if (mobageTab && !mobageTab.isClosed()) {
@@ -451,16 +480,16 @@ export class AccountAuthManager {
             await new Promise(r => setTimeout(r, 1000));
             continue;
           }
-        } else if (!handledCredentialSubmit && account.credentials?.email && account.credentials?.password) {
+        } else if (!handledCredentialSubmit && this.hasRealCredentials(account) && account.service !== 'manual') {
           // If Mobage login form is visible with login inputs
           const hasLoginForm = await mobageTab.evaluate(() => {
             return !!document.querySelector('#subject-id, input[name="subject_id"], #login_id, input[name="login_id"]');
           }).catch(() => false);
 
           if (hasLoginForm) {
-            console.log(`[Auth] Entering Mobage Connect credentials (${account.credentials.email})...`);
+            console.log(`[Auth] Entering Mobage Connect credentials (${account.credentials!.email})...`);
             handledCredentialSubmit = true;
-            await this.handleMobageConnectForm(mobageTab, account.credentials.email, account.credentials.password);
+            await this.handleMobageConnectForm(mobageTab, account.credentials!.email!, account.credentials!.password!);
             continue;
           }
         }
@@ -826,6 +855,53 @@ export class AccountAuthManager {
       }
     } catch (e: any) {
       console.warn(`[Auth] Mobage connect form notice: ${e.message}`);
+    }
+    return false;
+  }
+
+  public static async handleDmmLoginForm(targetPage: Page, email: string, pass: string): Promise<boolean> {
+    try {
+      const emailInput = await targetPage
+        .waitForSelector('#login_id, input[name="login_id"], input[type="email"]', { visible: true, timeout: 5000 })
+        .catch(() => null);
+      const passInput = await targetPage
+        .$('#password, input[name="password"], input[type="password"]')
+        .catch(() => null);
+      if (emailInput && passInput && email && pass) {
+        console.log(`[Auth] Entering DMM login credentials (${email})...`);
+        await emailInput.click({ clickCount: 3 });
+        await emailInput.type(email, { delay: 30 });
+        await targetPage.evaluate(() => {
+          const el = document.querySelector('#login_id, input[name="login_id"], input[type="email"]');
+          if (el) {
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }).catch(() => null);
+
+        await passInput.click({ clickCount: 3 });
+        await passInput.type(pass, { delay: 30 });
+        await targetPage.evaluate(() => {
+          const el = document.querySelector('#password, input[name="password"], input[type="password"]');
+          if (el) {
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }).catch(() => null);
+
+        await new Promise(r => setTimeout(r, 400));
+        const submitBtn = await targetPage.$('button[type="submit"], input[type="submit"], [data-e2e="login_button"]');
+        if (submitBtn) {
+          console.log('[Auth] Submitting DMM login form...');
+          await Promise.all([
+            targetPage.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => null),
+            submitBtn.click(),
+          ]);
+        }
+        return true;
+      }
+    } catch (e: any) {
+      console.warn(`[Auth] DMM login form notice: ${e.message}`);
     }
     return false;
   }

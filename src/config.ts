@@ -120,6 +120,9 @@ const ConfigSchema = z.object({
   }, z.boolean().optional()),
   ANIMATION_SPEEDUP_SCALE: z.coerce.number().min(0.1).max(3.0).default(1.0),
   ANIMATION_UNLOCK_LOCKS: z.preprocess((val) => val === undefined ? false : (val === 'true' || val === true || val === '1'), z.boolean()).default(false),
+  AUTO_RAID_STICKER: z.preprocess((val) => val === undefined ? true : (val === 'true' || val === true || val === '1'), z.boolean()).default(true),
+  RAID_STICKER_SLOT: z.coerce.number().int().min(1).max(30).default(1),
+  RAID_STICKER_ID: z.preprocess((val) => (val === undefined || val === null ? '' : String(val).trim()), z.string().default('')),
 });
 
 export type BaseAppConfig = z.infer<typeof ConfigSchema>;
@@ -171,6 +174,9 @@ const rawParsed = ConfigSchema.parse({
   ANIMATION_SPEEDUP_ENABLED: process.env.ANIMATION_SPEEDUP_ENABLED,
   ANIMATION_SPEEDUP_SCALE: process.env.ANIMATION_SPEEDUP_SCALE,
   ANIMATION_UNLOCK_LOCKS: process.env.ANIMATION_UNLOCK_LOCKS,
+  AUTO_RAID_STICKER: process.env.AUTO_RAID_STICKER,
+  RAID_STICKER_SLOT: process.env.RAID_STICKER_SLOT,
+  RAID_STICKER_ID: process.env.RAID_STICKER_ID,
 });
 
 export interface AnimationSpeedupSettings {

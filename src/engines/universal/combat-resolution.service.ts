@@ -1,4 +1,12 @@
 // src/engines/universal/combat-resolution.service.ts
+// Peta file:
+// - syncCurrentHonors: sinkronisasi poin honors dari stage.pJsnData / gGameStatus dan DOM
+// - recordServerPayloadOutcome, isCombatUiLockedOrAnimating, isBattleEnded, getAndLogEnemyHp: status selesai & HP
+// - ensureInitialCombatReady, waitForCombatInputReady, waitForWave, waitForBattleToMount: sinkronisasi kesiapan UI
+// - inspectDomForGoldBar, inspectDomForEternitySand, broadcast*: deteksi rare drop DOM dan notifikasi alert
+// - checkAndDismissProcessingTurnPopup, handleConfirmResult, resolveLingeringState: settlement hasil & recovery
+// - waitForCombatTurnResolution & waitForNetworkResponseAndPayload: penunggu respon jaringan per aksi
+// - inspectBattlePayloadOutcome, applyServerPayloadOutcome, extractTurnDamage: parser outcome server & damage
 import { HTTPResponse, Page } from 'puppeteer-core';
 import { humanizedClick, logNormalDelay, sampleGaussian, sampleHumanDelayMs, getSpeedProfile } from '../../human-motor.js';
 import { UniversalContext } from './types.js';
@@ -8,6 +16,41 @@ import { LootTrackerService } from '../../services/telemetry/loot-tracker.servic
 import { goldBarTracker } from '../../services/telemetry/gold-bar-tracker.service.js';
 import { eternitySandTracker } from '../../services/telemetry/eternity-sand-tracker.service.js';
 import { discordDmRelay } from '../../relay/discord-dm-relay.js';
+import { waitForUserInterventionCooldown } from './user-intervention.service.js';
+
+/**
+ * Server-authoritative outcome extracted from combat JSON payloads (start/summon/ability/attack).
+ */
+export interface BattlePayloadOutcome {
+  battleEnded: boolean;
+  waveEnded: boolean;
+  reason?: string;
+  bossHp: number | null;
+  bossMaxHp: number | null;
+  hasAliveBoss: boolean;
+  bossCount: number | null;
+  currentWave: number | null;
+  totalWaves: number | null;
+}
+
+export function computePostKillReloadDelayMs(params: {
+  serverBattleEndedAt?: number | null;
+  serverBattleEndedReason?: string;
+  nowMs?: number;
+  isTurbo?: boolean;
+}): number {
+  const endedAt = params.serverBattleEndedAt;
+  if (!endedAt || endedAt <= 0) return 0;
+
+  const reason = params.serverBattleEndedReason || '';
+  const isSummonKill = /summon/i.test(reason);
+  const minSettleMs = isSummonKill
+    ? 2000
+    : (params.isTurbo ? 900 : 1200);
+
+  const elapsed = Math.max(0, (params.nowMs ?? Date.now()) - endedAt);
+  return Math.max(0, minSettleMs - elapsed);
+}
 
 /**
  * Service orchestrating combat readiness, turn polling, honors synchronization,
@@ -25,6 +68,7 @@ export class CombatResolutionService {
     return isSoloWorkflowTemplate(this.ctx?.template);
   }
 
+  // Bagian ini mengatur sinkronisasi poin honors pemain dari stage game dan elemen DOM.
   public async syncCurrentHonors(): Promise<number> {
     // Solo quests (Arcarum, Replicard, Fate Story, etc.) have no multi-raid honors or blue chests
     if (this.isSoloQuest()) {
@@ -123,7 +167,47 @@ export class CombatResolutionService {
     }
   }
 
+  // [Fixed] Bagian ini mengatur deteksi selesai battle berbasis payload server, lock UI, dan status defeated.
+  // Verifikasi: tests/unit/combat-outcome.test.ts
+  public recordServerPayloadOutcome(payload: any, sourceLabel: string): BattlePayloadOutcome {
+    return CombatResolutionService.applyServerPayloadOutcome(this.ctx, payload, sourceLabel);
+  }
+
+  public async isCombatUiLockedOrAnimating(): Promise<boolean> {
+    try {
+      return await this.page.evaluate(() => {
+        const stage = (window as any).stage;
+        const gStatus = stage?.gGameStatus;
+        if (gStatus?.lock || gStatus?.btn_lock || gStatus?.attacking || gStatus?.ability_turn) {
+          return true;
+        }
+        if (typeof document === 'undefined') {
+          return false;
+        }
+        const atk = document.querySelector('.btn-attack-start') as HTMLElement | null;
+        if (!atk) return true;
+        const style = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(atk) : null;
+        if (
+          (atk.offsetWidth !== undefined && atk.offsetWidth <= 0) ||
+          (style && style.display === 'none') ||
+          atk.classList?.contains('display-off') ||
+          atk.classList?.contains('lock') ||
+          !atk.classList?.contains('display-on')
+        ) {
+          return true;
+        }
+        return false;
+      }).catch(() => false);
+    } catch {
+      return false;
+    }
+  }
+
   public async isBattleEnded(): Promise<boolean> {
+    if (this.ctx.state.serverBattleEnded) {
+      return true;
+    }
+
     try {
       const hash = await this.page.evaluate(() => window.location.hash).catch(() => '');
       if (
@@ -296,6 +380,33 @@ export class CombatResolutionService {
         return null;
       }).catch(() => null);
 
+      const serverDefeatedByPayload =
+        Boolean(this.ctx.state.serverBattleEnded) &&
+        !String(this.ctx.state.serverBattleEndedReason || '').includes('server_lose');
+
+      if (serverDefeatedByPayload) {
+        const prevHp = (this.ctx.state as any).lastLoggedEnemyHp ?? this.ctx.state.serverBossHp ?? info?.currentHp ?? 0;
+        const knownMaxHp =
+          info?.maxHp && info.maxHp > 0
+            ? info.maxHp
+            : (this.ctx.state.serverBossMaxHp || 0);
+        const deltaDmg = prevHp > 0 ? prevHp : 0;
+        (this.ctx.state as any).lastLoggedEnemyHp = 0;
+
+        const defeatedInfo = {
+          name: info?.name || 'Enemy',
+          currentHp: 0,
+          maxHp: knownMaxHp,
+          hpPct: 0,
+          isDefeated: true
+        };
+        const hpStr = knownMaxHp > 0 ? `0 / ${knownMaxHp.toLocaleString()}` : '0.0%';
+        const deltaStr = deltaDmg > 0 ? ` [-${deltaDmg.toLocaleString()} DMG]` : '';
+        const noteStr = contextNote ? ` [${contextNote}]` : '';
+        console.log(`[Combat:Enemy] 👾 Enemy: ${defeatedInfo.name} | Remaining HP: ${hpStr} (0.0%)${deltaStr} [DEFEATED] [Server Confirmed]${noteStr}`);
+        return defeatedInfo;
+      }
+
       if (info) {
         const lastHp = (this.ctx.state as any).lastLoggedEnemyHp ?? info.currentHp;
         const deltaDmg = lastHp > info.currentHp ? lastHp - info.currentHp : 0;
@@ -316,6 +427,7 @@ export class CombatResolutionService {
     }
   }
 
+  // Bagian ini mengatur sinkronisasi kesiapan UI combat, input terbuka, transisi wave, dan mount battle.
   public async ensureInitialCombatReady(timeoutMs = 8000): Promise<void> {
     const isCombatHash = await this.page.evaluate(() => {
       const hash = window.location.hash;
@@ -501,7 +613,13 @@ export class CombatResolutionService {
         return false;
       }, animCfg.tickerFps, animCfg.enabled, Math.round(2000 * animCfg.tickScale)).catch(() => false);
 
-      if (isReady) return true;
+      if (isReady) {
+        await waitForUserInterventionCooldown(this.page, {
+          shouldAbort: () => this.ctx.state.stopRequested,
+        });
+        if (this.ctx.state.stopRequested) return false;
+        return true;
+      }
       await new Promise(r => setTimeout(r, pollInterval));
     }
     return false;
@@ -620,6 +738,13 @@ export class CombatResolutionService {
           if (isCombat && (hasHydratedStage || hasVisibleAtk)) return 'MOUNTED';
           if (isResult) return 'MOUNTED';
 
+          const staminaBtn = document.querySelector(
+            '.pop-stamina .btn-use-full, .pop-stamina .btn-use-item, .btn-use-item.btn-usual-use, .btn-usual-ok.se-use, .pop-stamina .btn-usual-ok'
+          ) as HTMLElement | null;
+          if (staminaBtn && staminaBtn.offsetParent !== null && window.getComputedStyle(staminaBtn).display !== 'none') {
+            return 'STAMINA_MODAL';
+          }
+
           const modal = document.querySelector('.pop-usual, #pop, .prt-popup-body');
           if (modal && (modal as HTMLElement).offsetParent !== null) {
             const text = ((modal as HTMLElement).innerText || '').toLowerCase();
@@ -657,7 +782,7 @@ export class CombatResolutionService {
           if (!isTurbo) await logNormalDelay(150, 0.1);
           return true;
         }
-        if (check === 'PENDING_MODAL') return false;
+        if (check === 'PENDING_MODAL' || check === 'STAMINA_MODAL') return false;
       } catch {}
       const pollMs = sampleHumanDelayMs(isTurbo ? 65 : 110, 0.22, {
         minMs: isTurbo ? 40 : 75,
@@ -692,6 +817,7 @@ export class CombatResolutionService {
     return 'TIMEOUT';
   }
 
+  // Bagian ini mengatur inspeksi DOM layar hasil untuk rare drop (Gold Bar, Eternity Sand, Blue Chest) serta broadcast alert.
   public async inspectDomForGoldBar(): Promise<{ hasGoldBar: boolean; raidId?: string }> {
     if (this.isSoloQuest()) {
       return { hasGoldBar: false };
@@ -941,7 +1067,7 @@ export class CombatResolutionService {
           if (ok && ok.offsetParent !== null) {
             const $ = (window as any).$ || (window as any).Zepto;
             if ($) $(ok).trigger('tap');
-            ok.click();
+            else ok.click();
             return true;
           }
         }
@@ -976,13 +1102,13 @@ export class CombatResolutionService {
         }
 
         const popBtns = Array.from(document.querySelectorAll(
-          '.pop-usual .btn-close, .pop-usual:not(.pop-pro-quest-list):not(.pop-bulk-pro-confirm):not(.pop-pro-quest-skip):not(.pop-treasure-raid):not(.pop-start-assist):not(.pop-stamina) .btn-usual-ok, .pop-usual .btn-usual-cancel, .prt-popup-header .btn-close, .btn-usual-close'
+          '.pop-usual .btn-close, .prt-popup-header .btn-close, .pop-usual .btn-usual-cancel, .btn-usual-close, .pop-usual:not(.pop-pro-quest-list):not(.pop-bulk-pro-confirm):not(.pop-pro-quest-skip):not(.pop-treasure-raid):not(.pop-start-assist):not(.pop-stamina):not(.pop-summon-detail):not(.pop-ability-detail):not(.pop-revival):not(.pop-use-item):not(.pop-select-member):not(.pop-target) .btn-usual-ok'
         )) as HTMLElement[];
         for (const btn of popBtns) {
           if (btn.offsetParent !== null && window.getComputedStyle(btn).display !== 'none') {
             const $ = (window as any).$ || (window as any).Zepto;
             if ($) $(btn).trigger('tap');
-            btn.click();
+            else btn.click();
             acted = true;
           }
         }
@@ -1001,13 +1127,48 @@ export class CombatResolutionService {
     }
   }
 
+  // Bagian ini menunggu jeda settlement server pasca-kill sebelum reload halaman combat.
+  public async waitForPostKillSettlementBeforeReload(): Promise<{ stillInCombat: boolean; waitedMs: number }> {
+    const isCombatHash = (h: string) => /^#(raid(_multi|_semi)?|battle)\/\d+/.test(h) || h.includes('replicard/battle');
+    let lastHash = await this.page.evaluate(() => window.location.hash).catch(() => '');
+    if (!isCombatHash(lastHash)) {
+      return { stillInCombat: false, waitedMs: 0 };
+    }
+
+    const isTurbo = this.ctx.template?.speedProfile === 'turbo' || getSpeedProfile() === 'turbo';
+    const settleWaitMs = computePostKillReloadDelayMs({
+      serverBattleEndedAt: this.ctx.state.serverBattleEndedAt,
+      serverBattleEndedReason: this.ctx.state.serverBattleEndedReason,
+      isTurbo
+    });
+
+    const startMs = Date.now();
+    if (settleWaitMs > 0) {
+      console.log(`[Workflow] Waiting ${settleWaitMs}ms for server battle settlement before reload...`);
+      const settleDeadline = startMs + settleWaitMs;
+      while (Date.now() < settleDeadline) {
+        lastHash = await this.page.evaluate(() => window.location.hash).catch(() => lastHash);
+        if (!isCombatHash(lastHash)) break;
+        await new Promise(r => setTimeout(r, Math.min(100, Math.max(15, settleDeadline - Date.now()))));
+      }
+    }
+
+    return {
+      stillInCombat: isCombatHash(lastHash),
+      waitedMs: Date.now() - startMs
+    };
+  }
+
+  // [Fixed] Bagian ini mengatur pembersihan popup, settlement hasil battle, dan safety-net reload saat UI terkunci.
+  // Verifikasi: tests/unit/combat-outcome.test.ts
   public async handleConfirmResult(): Promise<boolean> {
     await this.checkAndDismissProcessingTurnPopup();
     await this.syncCurrentHonors();
 
     const initialHash = await this.page.evaluate(() => window.location.hash).catch(() => '');
-    const isLingerCombat = /^#(raid(_multi|_semi)?|battle)\/\d+/.test(initialHash) || initialHash.includes('replicard/battle');
-    if (this.isSoloQuest() && isLingerCombat) {
+    const isCombatHash = (h: string) => /^#(raid(_multi|_semi)?|battle)\/\d+/.test(h) || h.includes('replicard/battle');
+    const isLingerCombat = isCombatHash(initialHash);
+    if (this.isSoloQuest() && isLingerCombat && !this.ctx.state.serverBattleEnded) {
       // Allow victory status to mount if page just reloaded
       await this.page.waitForFunction(() => {
         const stage = (window as any).stage;
@@ -1020,48 +1181,159 @@ export class CombatResolutionService {
     }
 
     if (this.isSoloQuest() && isLingerCombat && !(await this.isBattleEnded())) {
-      const enemy = await this.getAndLogEnemyHp('Pre-Result Verification');
-      if (enemy && !enemy.isDefeated && enemy.currentHp > 0) {
-        console.warn(`[Combat:Solo] ⚠️ Boss survived burst rotation with ${enemy.currentHp.toLocaleString()} HP (${enemy.hpPct.toFixed(1)}%). Executing cleanup attack...`);
-        for (let cleanupTurn = 1; cleanupTurn <= 3; cleanupTurn++) {
-          if (await this.isBattleEnded()) break;
+      // Secondary safety net: if combat UI is locked/mid-animation, DOM/stage HP may still show stale pre-hit values.
+      // Reload once to sync authoritative server boss state before logging survived or running cleanup attack.
+      if (await this.isCombatUiLockedOrAnimating()) {
+        console.log('[Combat:Solo] Combat UI still animating/locked before result check. Reloading once to sync server boss state...');
+        await Promise.all([
+          this.page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 8000 }).catch(() => null),
+          this.page.evaluate(() => location.reload()).catch(() => null)
+        ]);
+        await logNormalDelay(350, 0.1);
+        await this.checkAndDismissProcessingTurnPopup();
+        await this.page.waitForFunction(() => {
+          const hash = window.location.hash || '';
+          const nonCombat =
+            hash.includes('result') ||
+            hash.includes('supporter') ||
+            hash.includes('mypage') ||
+            hash.includes('quest/index');
+          const stage = (window as any).stage;
+          const gStatus = stage?.gGameStatus;
+          const pJsn = stage?.pJsnData;
+          const isEnded = gStatus?.win || gStatus?.lose || pJsn?.is_clear || pJsn?.finish || !!document.querySelector('.pop-raid-result, .prt-result-head');
+          const hasRealBoss = pJsn?.boss?.param && pJsn.boss.param.length > 0;
+          return nonCombat || isEnded || hasRealBoss;
+        }, { timeout: 2000 }).catch(() => null);
+      }
 
-          await this.waitForCombatInputReady(3000);
-          const atkBtn = await this.page.waitForSelector('.btn-attack-start.display-on, .btn-attack-start:not(.display-off)', { visible: true, timeout: 3000 }).catch(() => null);
-          if (atkBtn) {
-            await humanizedClick(this.page, atkBtn);
-            await this.waitForNetworkResponse('normal_attack_result.json', 8000);
-            await logNormalDelay(350, 0.1);
-            await Promise.all([
-              this.page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 8000 }).catch(() => null),
-              this.page.evaluate(() => location.reload()).catch(() => null)
-            ]);
-            await logNormalDelay(350, 0.1);
-            await this.checkAndDismissProcessingTurnPopup();
-          }
-          if (await this.isBattleEnded()) {
-            console.log(`[Combat:Solo] 🏆 Boss defeated on cleanup turn ${cleanupTurn}!`);
-            break;
+      const postSyncHash = await this.page.evaluate(() => window.location.hash).catch(() => initialHash);
+      if (isCombatHash(postSyncHash) && !(await this.isBattleEnded())) {
+        const enemy = await this.getAndLogEnemyHp('Pre-Result Verification');
+        if (enemy && !enemy.isDefeated && enemy.currentHp > 0 && !this.ctx.state.serverBattleEnded) {
+          console.warn(`[Combat:Solo] ⚠️ Boss survived burst rotation with ${enemy.currentHp.toLocaleString()} HP (${enemy.hpPct.toFixed(1)}%). Executing cleanup attack...`);
+          for (let cleanupTurn = 1; cleanupTurn <= 3; cleanupTurn++) {
+            if (await this.isBattleEnded()) break;
+
+            await this.waitForCombatInputReady(3000);
+            const atkBtn = await this.page.waitForSelector('.btn-attack-start.display-on, .btn-attack-start:not(.display-off)', { visible: true, timeout: 3000 }).catch(() => null);
+            if (atkBtn) {
+              await humanizedClick(this.page, atkBtn);
+              const atkNet = await this.waitForNetworkResponseAndPayload('normal_attack_result.json', 8000);
+              if (atkNet?.json) {
+                this.recordServerPayloadOutcome(atkNet.json, 'Cleanup Attack');
+              }
+              await logNormalDelay(350, 0.1);
+              await Promise.all([
+                this.page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 8000 }).catch(() => null),
+                this.page.evaluate(() => location.reload()).catch(() => null)
+              ]);
+              await logNormalDelay(350, 0.1);
+              await this.checkAndDismissProcessingTurnPopup();
+            }
+            if (await this.isBattleEnded()) {
+              console.log(`[Combat:Solo] 🏆 Boss defeated on cleanup turn ${cleanupTurn}!`);
+              break;
+            }
           }
         }
       }
     }
 
-    if (isLingerCombat && await this.isBattleEnded()) {
-      console.log('[Workflow] Battle ended but still on combat hash. Reloading to transition to result screen...');
-      await Promise.all([
-        this.page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 8000 }).catch(() => null),
-        this.page.evaluate(() => location.reload()).catch(() => null)
-      ]);
-      await logNormalDelay(350, 0.1);
-      await this.checkAndDismissProcessingTurnPopup();
+    const latestHash = await this.page.evaluate(() => window.location.hash).catch(() => initialHash);
+    if (isCombatHash(latestHash) && await this.isBattleEnded()) {
+      const isTurbo = this.ctx.template?.speedProfile === 'turbo' || getSpeedProfile() === 'turbo';
+      const { stillInCombat } = await this.waitForPostKillSettlementBeforeReload();
+      if (stillInCombat) {
+        const maxReloadAttempts = 3;
+        for (let reloadAttempt = 1; reloadAttempt <= maxReloadAttempts; reloadAttempt++) {
+          const preReloadHash = await this.page.evaluate(() => window.location.hash).catch(() => latestHash);
+          if (!isCombatHash(preReloadHash)) break;
+
+          console.log(
+            reloadAttempt === 1
+              ? '[Workflow] Battle ended but still on combat hash. Reloading to transition to result screen...'
+              : '[Workflow] Retrying reload after "Processing. Please wait." settlement...'
+          );
+          await Promise.all([
+            this.page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 8000 }).catch(() => null),
+            this.page.evaluate(() => location.reload()).catch(() => null)
+          ]);
+          await logNormalDelay(350, 0.1);
+
+          let sawProcessingPopup = false;
+          let settledToResult = false;
+          const pollStart = Date.now();
+          while (Date.now() - pollStart < 3500) {
+            const postState = await this.page.evaluate(() => {
+              const h = window.location.hash || '';
+              const processingModal = Array.from(
+                document.querySelectorAll('.pop-processing, .prt-popup-processing, .pop-usual, #pop')
+              ).find(el => {
+                const html = el as HTMLElement;
+                if (!html || html.offsetParent === null || window.getComputedStyle(html).display === 'none') return false;
+                const txt = (html.innerText || html.textContent || '').toLowerCase();
+                return (
+                  el.classList.contains('pop-processing') ||
+                  el.classList.contains('prt-popup-processing') ||
+                  txt.includes('processing') ||
+                  txt.includes('please wait') ||
+                  txt.includes('処理中') ||
+                  txt.includes('しばらくお待ち')
+                );
+              });
+              const hasProcessingPopup = Boolean(processingModal);
+              const hasResultBanner = Boolean(document.querySelector('.pop-raid-result, .prt-result-head'));
+              const nonCombat = !(/^#(raid(_multi|_semi)?|battle)\/\d+/.test(h) || h.includes('replicard/battle'));
+              const hasResultBtn = nonCombat && Boolean(document.querySelector('.btn-usual-ok, .btn-settle, .btn-usual-close'));
+              return {
+                hash: h,
+                hasProcessingPopup,
+                hasRealResult: !hasProcessingPopup && (hasResultBanner || hasResultBtn)
+              };
+            }).catch(() => ({ hash: '', hasProcessingPopup: false, hasRealResult: false }));
+
+            const curHash = typeof (postState as any)?.hash === 'string' ? (postState as any).hash : '';
+            const hasProcessingPopup = Boolean((postState as any)?.hasProcessingPopup);
+            const hasRealResult = Boolean(
+              typeof postState === 'boolean' ? postState : (postState as any)?.hasRealResult
+            );
+
+            if (hasProcessingPopup) {
+              sawProcessingPopup = true;
+              break;
+            }
+            if (hasRealResult || (curHash && !isCombatHash(curHash))) {
+              settledToResult = true;
+              break;
+            }
+            await new Promise(r => setTimeout(r, 150));
+          }
+
+          if (sawProcessingPopup) {
+            console.log('[Workflow] Server "Processing. Please wait." dialog detected after reload; dismissing and waiting for settlement...');
+            await this.checkAndDismissProcessingTurnPopup();
+            await new Promise(r => setTimeout(r, isTurbo ? 1000 : 1400));
+            const postDismissHash = await this.page.evaluate(() => window.location.hash).catch(() => preReloadHash);
+            if (!isCombatHash(postDismissHash)) break;
+            continue;
+          }
+
+          await this.checkAndDismissProcessingTurnPopup();
+          if (settledToResult) break;
+        }
+      }
     }
 
     const tStart = Date.now();
     while (Date.now() - tStart < 3500) {
       const h = await this.page.evaluate(() => window.location.hash).catch(() => '');
       const hasResultElement = await this.page.evaluate(() => {
-        return !!document.querySelector('.btn-usual-ok, .btn-settle, .btn-usual-close, .pop-raid-result, .prt-result-head');
+        const processing = document.querySelector('.pop-processing, .prt-popup-processing') as HTMLElement | null;
+        if (processing && processing.offsetParent !== null && window.getComputedStyle(processing).display !== 'none') {
+          return false;
+        }
+        return !!document.querySelector('.pop-raid-result, .prt-result-head, #cnt-result .btn-usual-ok, #cnt-result .btn-settle, .prt-result .btn-usual-ok, .prt-result .btn-usual-close');
       }).catch(() => false);
       if (hasResultElement || !(/^#(raid(_multi|_semi)?|battle)\/\d+/.test(h) || h.includes('replicard/battle'))) {
         break;
@@ -1266,8 +1538,13 @@ export class CombatResolutionService {
   public async resolveLingeringState(): Promise<void> {
     try {
       if (await this.ctx.sentinel.inspectForVerification()) {
-        console.warn('[Workflow] 🛑 CAPTCHA detected. resolveLingeringState aborted to preserve puzzle for operator.');
-        return;
+        console.warn('[Workflow] 🛑 CAPTCHA detected. Waiting for operator to solve CAPTCHA before continuing...');
+        if (typeof this.ctx.sentinel.assertSafe === 'function') {
+          await this.ctx.sentinel.assertSafe();
+        } else {
+          return;
+        }
+        if (this.ctx.state.stopRequested) return;
       }
 
       const hasRestartPop = await this.page.evaluate(() => {
@@ -1277,7 +1554,7 @@ export class CombatResolutionService {
           if (ok && ok.offsetParent !== null) {
             const $ = (window as any).$ || (window as any).Zepto;
             if ($) $(ok).trigger('tap');
-            ok.click();
+            else ok.click();
             return true;
           }
         }
@@ -1358,6 +1635,7 @@ export class CombatResolutionService {
     } catch {}
   }
 
+  // Bagian ini mengatur listener respon jaringan per turn dan pembacaan payload hasil aksi.
   public async waitForCombatTurnResolution(targetNet: string | null, totalTimeoutMs = 15000): Promise<boolean> {
     const prevTurn = this.ctx.state.currentTurn;
     return new Promise<boolean>(resolve => {
@@ -1522,6 +1800,413 @@ export class CombatResolutionService {
 
   public extractTurnDamage(data: any): number {
     return CombatResolutionService.extractTurnDamage(data);
+  }
+
+  // [Fixed] Bagian ini mengatur analisis murni payload JSON server (menang/kalah/multi-wave/multi-enemy).
+  // Verifikasi: tests/unit/combat-outcome.test.ts
+  /**
+   * Inspects a battle HTTP payload (`start.json`, `summon_result.json`, `ability_result.json`, `normal_attack_result.json`)
+   * for server-authoritative wave clear or full battle completion signals while respecting multi-wave quests.
+   */
+  public static inspectBattlePayloadOutcome(
+    payload: any,
+    context?: {
+      templateWaves?: number;
+      knownWave?: number;
+      knownTotalWaves?: number;
+      knownBossCount?: number;
+    }
+  ): BattlePayloadOutcome {
+    const empty: BattlePayloadOutcome = {
+      battleEnded: false,
+      waveEnded: false,
+      bossHp: null,
+      bossMaxHp: null,
+      hasAliveBoss: false,
+      bossCount: null,
+      currentWave: null,
+      totalWaves: null
+    };
+    if (!payload || typeof payload !== 'object') return empty;
+
+    const isTruthyFlag = (v: any): boolean => v === true || v === 1 || v === '1' || v === 'true';
+    const isZeroFalseFlag = (v: any): boolean => v === false || v === 0 || v === '0' || v === 'false';
+
+    const battleObj =
+      payload.status?.battle && typeof payload.status.battle === 'object'
+        ? payload.status.battle
+        : payload.battle && typeof payload.battle === 'object'
+        ? payload.battle
+        : null;
+    const rawCurrentWave = battleObj
+      ? Number(battleObj.count ?? battleObj.current ?? NaN)
+      : Number(payload.status?.battle ?? payload.battle ?? NaN);
+    const payloadWave = Number.isFinite(rawCurrentWave) && rawCurrentWave >= 1 ? rawCurrentWave : null;
+
+    const rawTotalWaves = battleObj
+      ? Number(battleObj.total ?? battleObj.total_battle ?? NaN)
+      : Number(
+          payload.status?.total_battle ??
+            payload.status?.battle_total ??
+            payload.total_battle ??
+            payload.battle_total ??
+            NaN
+        );
+    const payloadTotalWaves = Number.isFinite(rawTotalWaves) && rawTotalWaves >= 1 ? rawTotalWaves : null;
+
+    const effectiveWave = payloadWave ?? context?.knownWave ?? 1;
+    const effectiveTotalWaves = Math.max(
+      payloadTotalWaves ?? 1,
+      context?.knownTotalWaves ?? 1,
+      context?.templateWaves ?? 1
+    );
+
+    const rawBoss = payload.status?.boss?.param ?? payload.boss?.param ?? payload.status?.boss ?? payload.boss;
+    const rawList = Array.isArray(rawBoss)
+      ? rawBoss
+      : rawBoss && typeof rawBoss === 'object' && Array.isArray(rawBoss.param)
+      ? rawBoss.param
+      : rawBoss && typeof rawBoss === 'object'
+      ? Object.values(rawBoss)
+      : [];
+    const bosses = rawList.filter(
+      (b: any) => b && typeof b === 'object' && (b.hp !== undefined || b.alive !== undefined || b.hpmax !== undefined)
+    );
+
+    const isBossAlive = (b: any): boolean => {
+      if (isZeroFalseFlag(b.alive)) return false;
+      if (b.hp !== undefined && b.hp !== null && b.hp !== '') {
+        const hpNum = Number(b.hp);
+        if (Number.isFinite(hpNum)) return hpNum > 0;
+      }
+      return isTruthyFlag(b.alive);
+    };
+
+    const statusBossCount = bosses.length > 0 ? bosses.length : null;
+    const hasAliveBoss = bosses.some(isBossAlive);
+    const allBossesDeadInStatus = bosses.length > 0 && bosses.every((b: any) => !isBossAlive(b));
+    const refBoss = bosses.find(isBossAlive) || bosses[0];
+
+    let statusBossHp: number | null = null;
+    if (refBoss) {
+      if (refBoss.hp !== undefined && refBoss.hp !== null && refBoss.hp !== '' && Number.isFinite(Number(refBoss.hp))) {
+        statusBossHp = Math.max(0, Number(refBoss.hp));
+      } else if (isZeroFalseFlag(refBoss.alive)) {
+        statusBossHp = 0;
+      }
+    }
+    const statusBossMaxHp =
+      refBoss && refBoss.hpmax !== undefined && refBoss.hpmax !== null && Number(refBoss.hpmax) > 0
+        ? Number(refBoss.hpmax)
+        : null;
+
+    const explicitWin =
+      isTruthyFlag(payload.win) ||
+      isTruthyFlag(payload.is_clear) ||
+      isTruthyFlag(payload.finish) ||
+      isTruthyFlag(payload.status?.win) ||
+      isTruthyFlag(payload.status?.is_clear) ||
+      isTruthyFlag(payload.status?.finish);
+    const explicitLose =
+      isTruthyFlag(payload.lose) ||
+      isTruthyFlag(payload.is_defeat) ||
+      isTruthyFlag(payload.status?.lose) ||
+      isTruthyFlag(payload.status?.is_defeat);
+    const explicitNotLast =
+      isZeroFalseFlag(payload.is_last_raid) ||
+      isZeroFalseFlag(payload.is_last_battle) ||
+      isZeroFalseFlag(payload.status?.is_last_raid) ||
+      isZeroFalseFlag(payload.status?.is_last_battle) ||
+      isTruthyFlag(payload.next_battle_flag) ||
+      isTruthyFlag(payload.status?.next_battle_flag);
+
+    let hasNextWave = explicitNotLast;
+    let hasTerminalWin = false;
+    let hasNonFinalWin = false;
+    let hasTerminalLose = false;
+    const bossDiePositions = new Set<string>();
+    const scenarioBossHpByPos = new Map<string, number>();
+    let scenarioMaxHp: number | null = null;
+
+    const recordScenarioHp = (posKey: string, hpNum: number, maxHpNum?: number) => {
+      const clamped = Math.max(0, hpNum);
+      scenarioBossHpByPos.set(posKey, clamped);
+      if (clamped > 0) {
+        bossDiePositions.delete(posKey);
+      }
+      if (maxHpNum !== undefined && Number.isFinite(maxHpNum) && maxHpNum > 0) {
+        scenarioMaxHp = maxHpNum;
+      }
+    };
+
+    const inspectDamageNode = (node: any, fallbackPos: string, depth = 0) => {
+      if (!node || depth > 2) return;
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          inspectDamageNode(item, fallbackPos, depth + 1);
+        }
+        return;
+      }
+      if (typeof node === 'object') {
+        if (node.hp !== undefined && node.hp !== null && node.hp !== '' && Number.isFinite(Number(node.hp))) {
+          const itemPos = String(node.pos ?? node.index ?? fallbackPos);
+          recordScenarioHp(itemPos, Number(node.hp), node.hpmax !== undefined ? Number(node.hpmax) : undefined);
+          return;
+        }
+        if (depth < 2) {
+          for (const val of Object.values(node)) {
+            if (val && typeof val === 'object') {
+              inspectDamageNode(val, fallbackPos, depth + 1);
+            }
+          }
+        }
+      }
+    };
+
+    if (Array.isArray(payload.scenario)) {
+      for (const ev of payload.scenario) {
+        if (!ev || typeof ev !== 'object') continue;
+        const cmd = String(ev.cmd || '').toLowerCase();
+        const target = String(ev.to ?? ev.target ?? '').toLowerCase();
+        const isBossTarget = target === 'boss' || target === 'enemy';
+        const posKey = String(ev.pos ?? ev.index ?? '0');
+
+        if (
+          cmd === 'next' ||
+          cmd === 'next_battle' ||
+          cmd === 'next_stage' ||
+          cmd === 'stage_next' ||
+          cmd === 'battle_next'
+        ) {
+          hasNextWave = true;
+          continue;
+        }
+
+        if (cmd === 'win') {
+          const isNonFinal =
+            isZeroFalseFlag(ev.is_last_raid) ||
+            isZeroFalseFlag(ev.is_last_battle) ||
+            isTruthyFlag(ev.next_battle_flag);
+          if (isNonFinal) {
+            hasNextWave = true;
+            hasNonFinalWin = true;
+          } else {
+            hasTerminalWin = true;
+          }
+          continue;
+        }
+
+        if (cmd === 'finished' || cmd === 'result') {
+          hasTerminalWin = true;
+          continue;
+        }
+
+        if (cmd === 'lose' || cmd === 'wipeout') {
+          hasTerminalLose = true;
+          continue;
+        }
+
+        if (cmd === 'die' && isBossTarget) {
+          bossDiePositions.add(posKey);
+          scenarioBossHpByPos.set(posKey, 0);
+          continue;
+        }
+
+        if (
+          (cmd === 'revive' || cmd === 'reborn' || cmd === 'form_change' || cmd === 'boss_appear') &&
+          (isBossTarget || cmd === 'boss_appear')
+        ) {
+          bossDiePositions.delete(posKey);
+          if (ev.hp !== undefined && ev.hp !== null && ev.hp !== '' && Number.isFinite(Number(ev.hp)) && Number(ev.hp) > 0) {
+            recordScenarioHp(posKey, Number(ev.hp), ev.hpmax !== undefined ? Number(ev.hpmax) : undefined);
+          } else {
+            scenarioBossHpByPos.delete(posKey);
+          }
+          continue;
+        }
+
+        if (cmd === 'boss_gauge' || ((cmd === 'hp' || cmd === 'heal') && isBossTarget)) {
+          if (ev.hp !== undefined && ev.hp !== null && ev.hp !== '' && Number.isFinite(Number(ev.hp))) {
+            recordScenarioHp(posKey, Number(ev.hp), ev.hpmax !== undefined ? Number(ev.hpmax) : undefined);
+          }
+          continue;
+        }
+
+        if (cmd === 'damage' && isBossTarget && ev.list !== undefined) {
+          inspectDamageNode(ev.list, posKey, 0);
+        }
+      }
+    }
+
+    const effectiveBossCount = statusBossCount ?? context?.knownBossCount ?? 1;
+    const scenarioAllBossesDead =
+      !hasAliveBoss &&
+      (effectiveBossCount <= 1
+        ? bossDiePositions.size > 0 ||
+          (scenarioBossHpByPos.size > 0 && Array.from(scenarioBossHpByPos.values()).every(hp => hp <= 0))
+        : bossDiePositions.size >= effectiveBossCount ||
+          (scenarioBossHpByPos.size >= effectiveBossCount && Array.from(scenarioBossHpByPos.values()).every(hp => hp <= 0)));
+
+    let scenarioSummaryHp: number | null = null;
+    if (scenarioBossHpByPos.size > 0) {
+      const vals = Array.from(scenarioBossHpByPos.values());
+      const aliveVal = vals.find(v => v > 0);
+      scenarioSummaryHp = aliveVal !== undefined ? aliveVal : 0;
+    }
+
+    const baseBossHp = statusBossHp ?? scenarioSummaryHp;
+    const resolvedMaxHp = statusBossMaxHp ?? scenarioMaxHp;
+    const waveClearedSignal = Boolean(
+      explicitWin || hasTerminalWin || hasNonFinalWin || allBossesDeadInStatus || scenarioAllBossesDead
+    );
+
+    if (explicitLose || hasTerminalLose) {
+      return {
+        battleEnded: true,
+        waveEnded: false,
+        reason: 'server_lose',
+        bossHp: baseBossHp,
+        bossMaxHp: resolvedMaxHp,
+        hasAliveBoss,
+        bossCount: statusBossCount,
+        currentWave: payloadWave,
+        totalWaves: payloadTotalWaves
+      };
+    }
+
+    const moreWavesRemain = hasNextWave || (effectiveTotalWaves > 1 && effectiveWave < effectiveTotalWaves);
+    if (moreWavesRemain) {
+      const waveEnded = waveClearedSignal || hasNextWave;
+      return {
+        battleEnded: false,
+        waveEnded,
+        reason: waveEnded ? 'wave_cleared_more_waves_remain' : undefined,
+        bossHp: baseBossHp,
+        bossMaxHp: resolvedMaxHp,
+        hasAliveBoss,
+        bossCount: statusBossCount,
+        currentWave: payloadWave,
+        totalWaves: payloadTotalWaves
+      };
+    }
+
+    let endedReason: string | undefined;
+    if (explicitWin) endedReason = 'server_win_flag';
+    else if (hasTerminalWin) endedReason = 'scenario_win';
+    else if (allBossesDeadInStatus) endedReason = 'status_boss_hp_zero';
+    else if (scenarioAllBossesDead) endedReason = bossDiePositions.size > 0 ? 'scenario_boss_die' : 'scenario_boss_hp_zero';
+
+    const battleEnded = Boolean(endedReason);
+    return {
+      battleEnded,
+      waveEnded: battleEnded,
+      reason: endedReason,
+      bossHp: battleEnded ? 0 : baseBossHp,
+      bossMaxHp: resolvedMaxHp,
+      hasAliveBoss,
+      bossCount: statusBossCount,
+      currentWave: payloadWave,
+      totalWaves: payloadTotalWaves
+    };
+  }
+
+  /**
+   * Records inspected server battle outcome into workflow state safely (idempotent across duplicate listeners).
+   */
+  public static applyServerPayloadOutcome(
+    ctx: UniversalContext,
+    payload: any,
+    sourceLabel: string,
+    options?: { isBattleStart?: boolean; raidIdChanged?: boolean }
+  ): BattlePayloadOutcome {
+    if (options?.isBattleStart) {
+      const outcome = CombatResolutionService.inspectBattlePayloadOutcome(payload, {
+        templateWaves: ctx.template?.waves
+      });
+      ctx.state.currentBattleWave = outcome.currentWave ?? 1;
+      ctx.state.totalBattleWaves = Math.max(outcome.totalWaves ?? 1, ctx.template?.waves ?? 1);
+      if (outcome.bossCount !== null) {
+        ctx.state.currentWaveBossCount = outcome.bossCount;
+      }
+      if (outcome.bossHp !== null) {
+        ctx.state.serverBossHp = outcome.bossHp;
+      }
+      if (outcome.bossMaxHp !== null) {
+        ctx.state.serverBossMaxHp = outcome.bossMaxHp;
+      }
+      if (outcome.battleEnded) {
+        ctx.state.serverBattleEnded = true;
+        ctx.state.serverBattleEndedReason = `${sourceLabel}:${outcome.reason || 'ended'}`;
+        if (!ctx.state.serverBattleEndedAt) {
+          ctx.state.serverBattleEndedAt = Date.now();
+        }
+      } else if (outcome.hasAliveBoss || options.raidIdChanged) {
+        ctx.state.serverBattleEnded = false;
+        ctx.state.serverBattleEndedReason = undefined;
+        ctx.state.serverBattleEndedAt = 0;
+      }
+      return outcome;
+    }
+
+    const outcome = CombatResolutionService.inspectBattlePayloadOutcome(payload, {
+      templateWaves: ctx.template?.waves,
+      knownWave: ctx.state.currentBattleWave,
+      knownTotalWaves: ctx.state.totalBattleWaves,
+      knownBossCount: ctx.state.currentWaveBossCount
+    });
+
+    if (outcome.totalWaves !== null) {
+      ctx.state.totalBattleWaves = Math.max(ctx.state.totalBattleWaves || 1, outcome.totalWaves, ctx.template?.waves ?? 1);
+    }
+    if (outcome.bossCount !== null) {
+      ctx.state.currentWaveBossCount = outcome.bossCount;
+    }
+    if (outcome.bossMaxHp !== null) {
+      ctx.state.serverBossMaxHp = outcome.bossMaxHp;
+    }
+    if (outcome.bossHp !== null) {
+      ctx.state.serverBossHp = outcome.bossHp;
+    }
+
+    if (outcome.battleEnded) {
+      ctx.state.serverBattleEnded = true;
+      ctx.state.serverBattleEndedReason = `${sourceLabel}:${outcome.reason || 'ended'}`;
+      if (!ctx.state.serverBattleEndedAt) {
+        ctx.state.serverBattleEndedAt = Date.now();
+      }
+      if (outcome.reason !== 'server_lose') {
+        ctx.state.serverBossHp = 0;
+      }
+    } else if (outcome.waveEnded) {
+      const now = Date.now();
+      const explicitKnownTotal =
+        outcome.totalWaves ??
+        (ctx.template?.waves && ctx.template.waves > 1 ? ctx.template.waves : null);
+
+      if (outcome.currentWave !== null) {
+        const nextWave = outcome.currentWave + 1;
+        if (explicitKnownTotal === null) {
+          ctx.state.totalBattleWaves = Math.max(ctx.state.totalBattleWaves || 1, nextWave);
+        } else {
+          ctx.state.totalBattleWaves = Math.max(ctx.state.totalBattleWaves || 1, explicitKnownTotal);
+        }
+        ctx.state.currentBattleWave = Math.min(ctx.state.totalBattleWaves || nextWave, nextWave);
+        ctx.state.lastWaveAdvanceAt = now;
+      } else if (!ctx.state.lastWaveAdvanceAt || now - ctx.state.lastWaveAdvanceAt >= 1500) {
+        const nextWave = (ctx.state.currentBattleWave || 1) + 1;
+        if (explicitKnownTotal === null) {
+          ctx.state.totalBattleWaves = Math.max(ctx.state.totalBattleWaves || 1, nextWave);
+        } else {
+          ctx.state.totalBattleWaves = Math.max(ctx.state.totalBattleWaves || 1, explicitKnownTotal);
+        }
+        ctx.state.currentBattleWave = Math.min(ctx.state.totalBattleWaves || nextWave, nextWave);
+        ctx.state.lastWaveAdvanceAt = now;
+      }
+    } else if (outcome.currentWave !== null) {
+      ctx.state.currentBattleWave = Math.max(ctx.state.currentBattleWave || 1, outcome.currentWave);
+    }
+
+    return outcome;
   }
 
   public static extractTurnDamage(data: any): number {

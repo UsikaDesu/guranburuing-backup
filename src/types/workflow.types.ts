@@ -76,6 +76,10 @@ export interface WorkflowStep {
   character?: number;       // 1-indexed character slot for skill (1 to 4)
   skill?: number;           // 1-indexed skill slot for skill (1 to 4)
   targetCharacter?: number; // Target character slot for targeted skills
+  skillChoices?: Array<number | string>; // 1-indexed choice indices or labels for multi-choice skill modals (e.g. Orologia S3)
+  skillChoiceLabels?: string[]; // Human-readable labels captured during recording for multi-choice skill modals
+  skillPhase?: 'field' | 'buff'; // Optional form guard for dual-form skills (e.g. Vikala S2: Field Utopia vs Buff Eccentric Parade)
+  vikalaHoldUtopiaTurns?: number; // For smart_full_auto: hold Vikala S2 when Utopia remaining turns <= N (default: 2)
   slot?: number;            // Summon slot (1 to 6)
   mode?: 'full' | 'semi';   // Auto battle mode
   reloadAfterAttack?: boolean; // For auto/full_auto: refresh (F5) after each normal_attack_result.json and re-enable Full Auto
@@ -109,6 +113,8 @@ export interface WorkflowStep {
   greenPotionHpThreshold?: number; // For smart_full_auto: single frontline ally HP ratio below which Green Potion triggers (default: 0.45)
   characters?: number[];    // For smart_full_auto: specific character slots to cast skills for (e.g. [1] for MC only)
   quickSummon?: boolean;    // For smart_full_auto: whether to cast quick summon on turn 1 (default: true)
+  tripleZeroSmart?: boolean; // For smart_full_auto: smart White Wing / Black Wing logic for Triple Zero (default: true)
+  tripleZeroBlackWingMinBuffs?: number; // For smart_full_auto: min removable enemy buffs post-skills to cast Black Wing without Omen (default: 4)
   optional?: boolean;       // If true, step failure does not abort the run
   ensureCast?: boolean;     // If true, retries drawer opening and click verification to ensure skill was casted
   waitForWave?: number;     // In multi-wave quests: wait until this wave (e.g. 2) is loaded and interactive before executing step
@@ -163,6 +169,9 @@ export interface WorkflowTemplate {
   evaluatorStrategy?: 'honor' | 'otk_burst' | 'leech' | 'farm'; // Scoring model: 'honor' (high HP, low players), 'otk_burst' / 'leech' (low HP <= 20%, active players >= 3), or 'farm' (adaptive, damage output, most joined raid & lowest HP)
   adaptive?: boolean;       // Enable adaptive raid candidate degradation to join the best active raid rather than idling in standby
   logPath?: string;         // Custom path to drop log (e.g. 'logs/gb-pbhl.md')
+  autoRaidSticker?: boolean; // Auto-send sticker at multi-raid start to claim +2 Blue Potions (default: true)
+  raidStickerSlot?: number;  // Custom 1-based sticker slot (1..30) in Raid Chat stamp list
+  raidStickerId?: string;    // Optional explicit sticker stamp ID override (e.g. '102')
   interRunDelayMs?: number | [number, number]; // Explicit min-max or fixed delay between runs (with Gaussian jitter)
   delayBetweenRunsMs?: number | [number, number]; // Alias for interRunDelayMs
 }

@@ -1,9 +1,14 @@
 // src/engines/universal/quest-navigation.service.ts
+// Peta file:
+// - selectSupporterAndStartQuest: alur utama memilih supporter dan memulai quest solo/event/replicard
+// - joinAssistRaidAndStartQuest: pencarian dan join multi-raid backup dari #quest/assist
+// - waitForSupporterOrModal: menunggu layar supporter sekaligus mendeteksi popup penuh, limit 3 raid, atau pending
+// - selectSupporterCard & confirmPartyAndStartRaid: memilih kartu supporter prioritas dan konfirmasi party/EP
 import { Page } from 'puppeteer-core';
 import { UniversalContext } from './types.js';
 import { MilestoneSweeperService } from './milestone-sweeper.service.js';
 import { CombatResolutionService } from './combat-resolution.service.js';
-import { ScreenDiagnosticService } from './screen-diagnostic.service.js';
+import { ScreenDiagnosticService, tryReplenishHalfElixirOnPage } from './screen-diagnostic.service.js';
 import { humanizedClick, emitClickTelemetry, logNormalDelay } from '../../human-motor.js';
 import { RaidEvaluator, RaidVelocityTracker, RaidCandidate, RaidEvaluationOptions, RaidEvaluatorStrategy } from '../raid-evaluator.js';
 import { discordPresence } from '../../relay/discord-presence.js';
@@ -34,6 +39,7 @@ export class QuestNavigationService {
     return this.ctx.page;
   }
 
+  // Bagian ini mengatur seleksi supporter dan alur masuk quest (solo, event, dan Replicard).
   /**
    * Selects supporter and starts quest for standard, Replicard, or assist quests.
    */
@@ -201,7 +207,12 @@ export class QuestNavigationService {
       }
     }
 
-    const start = Date.now();
+    const tryReplenishApModal = async (): Promise<'NO_MODAL' | 'USED' | 'DEPLETED'> => {
+      return await tryReplenishHalfElixirOnPage(this.page, { autoReplenishAp });
+    };
+
+    let start = Date.now();
+    let apRecoveryExtended = false;
     while (Date.now() - start < 12000) {
       if (this.ctx.state.stopRequested) return false;
 
@@ -330,7 +341,7 @@ export class QuestNavigationService {
         if (ok && ok.offsetParent !== null) {
           const $ = (window as any).$ || (window as any).Zepto;
           if ($) $(ok).trigger('tap');
-          ok.click();
+          else ok.click();
           return true;
         }
         return false;
@@ -342,6 +353,15 @@ export class QuestNavigationService {
         }
         const mounted = await this.deps.combatResolution.waitForBattleToMount(12000);
         if (mounted) return true;
+        const apAfterOk = await tryReplenishApModal();
+        if (apAfterOk === 'DEPLETED') return false;
+        if (apAfterOk === 'USED') {
+          if (!apRecoveryExtended) {
+            start = Date.now();
+            apRecoveryExtended = true;
+          }
+          continue;
+        }
         if (await this.deps.milestoneSweeper.detectAndHandlePendingBattleModal(logPath, currentRuns)) {
           continue;
         }
@@ -353,22 +373,14 @@ export class QuestNavigationService {
       }
 
       // 2. AP replenishment popup
-      if (autoReplenishAp) {
-        const apHandled = await this.page.evaluate(() => {
-          const elixirBtn = document.querySelector('.btn-use-item.btn-usual-use, .btn-usual-ok.se-use') as HTMLElement;
-          if (elixirBtn && elixirBtn.offsetParent !== null) {
-            const $ = (window as any).$ || (window as any).Zepto;
-            if ($) $(elixirBtn).trigger('tap');
-            elixirBtn.click();
-            return true;
-          }
-          return false;
-        }).catch(() => false);
-
-        if (apHandled) {
-          await logNormalDelay(400, 0.1);
-          continue;
+      const apStep2 = await tryReplenishApModal();
+      if (apStep2 === 'DEPLETED') return false;
+      if (apStep2 === 'USED') {
+        if (!apRecoveryExtended) {
+          start = Date.now();
+          apRecoveryExtended = true;
         }
+        continue;
       }
 
       // 3. Supporter card selection
@@ -471,7 +483,7 @@ export class QuestNavigationService {
           }
           const $ = (window as any).$ || (window as any).Zepto;
           if ($) $(card).trigger('tap');
-          card.click();
+          else card.click();
           return { clicked: true, rect };
         };
 
@@ -510,6 +522,15 @@ export class QuestNavigationService {
           await humanizedClick(this.page, okEl);
           const mounted = await this.deps.combatResolution.waitForBattleToMount(12000);
           if (mounted) return true;
+          const apAfterSelect = await tryReplenishApModal();
+          if (apAfterSelect === 'DEPLETED') return false;
+          if (apAfterSelect === 'USED') {
+            if (!apRecoveryExtended) {
+              start = Date.now();
+              apRecoveryExtended = true;
+            }
+            continue;
+          }
         }
 
         if (await this.deps.milestoneSweeper.detectAndHandlePendingBattleModal(logPath, currentRuns)) {
@@ -524,6 +545,7 @@ export class QuestNavigationService {
     return false;
   }
 
+  // Bagian ini mengatur pencarian raid backup dan join otomatis dari daftar #quest/assist.
   /**
    * Finds, joins, and starts a Backup Request raid from #quest/assist with multi-slot rotation.
    */
@@ -915,6 +937,7 @@ export class QuestNavigationService {
     return await this.confirmPartyAndStartRaid(autoReplenishEp, logPath, currentRuns);
   }
 
+  // Bagian ini mengatur pemantauan layar supporter serta deteksi modal penuh, limit 3 raid, atau pending.
   /**
    * Waits for supporter screen to mount or detects blocking modal.
    */
@@ -1049,6 +1072,7 @@ export class QuestNavigationService {
     return 'TIMEOUT';
   }
 
+  // Bagian ini mengatur pemindaian kartu supporter prioritas, konfirmasi party, dan pengisian AP/EP.
   /**
    * Scans and selects supporter summon card on #quest/supporter_raid by priority.
    */

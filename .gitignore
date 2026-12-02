@@ -39,9 +39,20 @@ data/bf-vps-monitor-state.json
 data/dashboard-account-settings.json
 data/dashboard-account-stats.json
 data/dashboard-calendar-schedules.json
+data/boss-intel.json
+data/status-catalog.json
+data/status-icons/
+data/gbf-wiki-status-index.json
+data/sticker-catalog.json
+data/sticker-icons/
 data/workflow-checkpoint-*.json
 data/.stop-after-run-*.flag
 .test-*
+
+# Personal / Recorded Local Templates (prevent leaking local account names)
+templates/rekaman-*.json
+templates/event_meat.json
+templates/event_extreme.json
 
 
 

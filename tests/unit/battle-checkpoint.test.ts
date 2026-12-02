@@ -4,6 +4,7 @@ import {
   BattleCheckpointRecord,
   LiveBattleSnapshot,
 } from '../../src/engines/universal/battle-checkpoint.service.js';
+import { UniversalWorkflowEngine } from '../../src/engines/universal-workflow.engine.js';
 import { WorkflowTemplate } from '../../src/types/workflow.types.js';
 
 const nm150Template: WorkflowTemplate = {
@@ -174,5 +175,38 @@ describe('BattleCheckpointService - Sleep & Crash Mid-Battle Recovery', () => {
     expect(BattleCheckpointService.isConnectionLostError(new Error('Protocol error (Runtime.evaluate): Target closed'))).toBe(true);
     expect(BattleCheckpointService.isConnectionLostError(new Error('Execution context was destroyed'))).toBe(true);
     expect(BattleCheckpointService.isConnectionLostError(new Error('Element not clickable'))).toBe(false);
+  });
+
+  it('delegates non-combat startup cleanup to combatResolution.resolveLingeringState without self-recursion', async () => {
+    const fakePage: any = {
+      on: () => {},
+      off: () => {},
+      evaluate: async () => false,
+      url: () => 'https://game.granbluefantasy.jp/#mypage',
+    };
+    const fakeSentinel: any = {
+      inspectForVerification: async () => false,
+    };
+    const engine = new UniversalWorkflowEngine(fakePage, fakeSentinel, nm150Template, 'acc_test');
+    let lingeringCalls = 0;
+    (engine as any).checkpointService = {
+      inspectLiveBattle: async () => ({
+        isCombat: false,
+        hash: '#mypage',
+        raidId: null,
+        questId: null,
+        bossName: null,
+        turn: 1,
+        wave: 1,
+        isDead: false,
+        hasNetworkError: false,
+      }),
+    };
+    engine.combatResolution.resolveLingeringState = async () => {
+      lingeringCalls++;
+    };
+
+    await (engine as any).prepareStartupMidBattleResume();
+    expect(lingeringCalls).toBe(1);
   });
 });

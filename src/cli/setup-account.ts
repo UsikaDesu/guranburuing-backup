@@ -23,6 +23,23 @@ if (!account) {
   throw new Error(`Account [${accountId}] not found.`);
 }
 
+const isManualRequested = args.includes('--manual');
+let targetAccountConfig = account;
+if (isManualRequested) {
+  targetAccountConfig = {
+    ...account,
+    credentials: { email: '', password: '' },
+  };
+} else if (process.env.GBF_LOGIN_EMAIL && process.env.GBF_LOGIN_PASSWORD) {
+  targetAccountConfig = {
+    ...account,
+    credentials: {
+      email: process.env.GBF_LOGIN_EMAIL,
+      password: process.env.GBF_LOGIN_PASSWORD,
+    },
+  };
+}
+
 async function getPublicIp(): Promise<string> {
   const providers = ['https://api.ipify.org', 'https://icanhazip.com', 'https://checkip.amazonaws.com'];
   for (const p of providers) {
@@ -197,6 +214,21 @@ async function main(targetAccount: AccountConfig) {
   });
 
   if (profile) {
+    if (targetAccount.name === targetAccount.id || targetAccount.name === 'Akun Baru') {
+      try {
+        const cfgPath = path.resolve(process.cwd(), 'accounts.config.json');
+        if (fs.existsSync(cfgPath)) {
+          const rawList = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+          if (Array.isArray(rawList)) {
+            const found = rawList.find((a: any) => a && a.id === targetAccount.id);
+            if (found) {
+              found.name = profile.name;
+              fs.writeFileSync(cfgPath, JSON.stringify(rawList, null, 2) + '\n', 'utf-8');
+            }
+          }
+        }
+      } catch {}
+    }
     console.log('\n========================================================================');
     console.log(`🎉 SUCCESS: Account [${targetAccount.name}] Authenticated & Verified!`);
     console.log(`   In-Game Player:   ${profile.name}`);
@@ -216,7 +248,7 @@ async function main(targetAccount: AccountConfig) {
   process.exit(profile ? 0 : 1);
 }
 
-main(account).catch(err => {
+main(targetAccountConfig).catch(err => {
   console.error('Setup Error:', err);
   process.exit(1);
 });

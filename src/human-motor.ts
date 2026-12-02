@@ -2,6 +2,7 @@
 import { Page, ElementHandle } from 'puppeteer-core';
 import { config } from './config.js';
 import { rustBridge } from './core/rust-bridge.js';
+import { waitForUserInterventionCooldown } from './engines/universal/user-intervention.service.js';
 
 export interface Point {
   x: number;
@@ -634,6 +635,8 @@ export async function humanizedClick(
   element: ElementHandle | string,
   options?: HumanClickOptions
 ): Promise<void> {
+  await waitForUserInterventionCooldown(page);
+
   const el = typeof element === 'string'
     ? await page.waitForSelector(element, { visible: true, timeout: 15000 })
     : element;
@@ -854,6 +857,7 @@ export async function humanizedClick(
  * Simulates human typing with variable inter-key latency tuned to speed profile.
  */
 export async function humanizedType(page: Page, selector: string, text: string): Promise<void> {
+  await waitForUserInterventionCooldown(page);
   await humanizedClick(page, selector);
   await logNormalDelay(currentSpeedProfile === 'turbo' ? 40 : (currentSpeedProfile === 'fast' ? 100 : 250), 0.2);
 

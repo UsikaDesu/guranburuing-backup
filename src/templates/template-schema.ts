@@ -187,6 +187,10 @@ export const WorkflowStepCoreSchema = z.object({
   character: z.number().int().min(1, 'Character slot must be 1 to 4').max(4, 'Frontline character slot must be 1 to 4').optional(),
   skill: z.number().int().min(1, 'Skill slot must be 1 to 4').max(4, 'Skill slot must be 1 to 4').optional(),
   targetCharacter: z.number().int().min(1, 'Target character slot must be 1 to 4').max(4, 'Target character slot must be 1 to 4').optional(),
+  skillChoices: z.array(z.union([z.number().int().min(1).max(20), z.string().min(1)])).max(10).optional(),
+  skillChoiceLabels: z.array(z.string()).max(10).optional(),
+  skillPhase: z.enum(['field', 'buff']).optional(),
+  vikalaHoldUtopiaTurns: z.number().int().min(0).max(10).optional(),
   slot: z.number().int().min(1, 'Summon slot must be 1 to 6').max(6, 'Summon slot must be 1 to 6').optional(),
   mode: z.enum(['full', 'semi']).optional(),
   enemyIndex: z.number().int().min(1, 'Enemy index must be 1 to 3').max(3, 'Enemy index must be 1 to 3').optional(),
@@ -217,6 +221,8 @@ export const WorkflowStepCoreSchema = z.object({
   greenPotionHpThreshold: z.number().min(0).max(1).optional(),
   characters: z.array(z.number().int().min(1).max(4)).optional(),
   quickSummon: z.boolean().optional(),
+  tripleZeroSmart: z.boolean().optional(),
+  tripleZeroBlackWingMinBuffs: z.number().int().min(1).max(20).optional(),
   reloadAfterAttack: z.boolean().optional(),
   optional: z.boolean().optional(),
   ensureCast: z.boolean().optional(),
@@ -386,6 +392,9 @@ export const WorkflowTemplateSchema = z.object({
   evaluatorStrategy: z.enum(['honor', 'otk_burst', 'leech', 'farm']).optional().default('honor'),
   adaptive: z.boolean().optional(),
   logPath: z.string().optional(),
+  autoRaidSticker: z.boolean().optional(),
+  raidStickerSlot: z.number().int().min(1, 'raidStickerSlot must be 1 to 30').max(30, 'raidStickerSlot must be 1 to 30').optional(),
+  raidStickerId: z.string().trim().max(64).optional(),
   steps: z.array(WorkflowStepSchema).min(1, 'Template must contain at least 1 workflow step')
 }).transform(val => {
   // Synchronize aliases

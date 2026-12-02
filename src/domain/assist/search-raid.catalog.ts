@@ -538,6 +538,70 @@ export const SEARCH_RAID_CATALOG: readonly SearchRaidDefinition[] = Object.freez
   }
 ]);
 
+export interface RaidCategoryMeta {
+  key: string;
+  starTier: number;
+  order: number;
+  label: string;
+}
+
+export interface CategorizedSearchRaidItem {
+  questId: string;
+  stageId: string;
+  name: string;
+  bossName: string;
+  category: string;
+  aliases: string[];
+  starTier: number;
+  categoryLabel: string;
+  categoryOrder: number;
+}
+
+// Bagian ini mengelompokkan seri raid berdasarkan tingkat bintang dan kategori di GBF Raid Finder.
+export const RAID_CATEGORY_METADATA: Readonly<Record<string, RaidCategoryMeta>> = Object.freeze({
+  regalia_m2: { key: 'regalia_m2', starTier: 5, order: 1, label: '★5 - Regalia / Magna 2 (M2)' },
+  ennead: { key: 'ennead', starTier: 5, order: 2, label: '★5 - Ennead Series' },
+  malice_menace: { key: 'malice_menace', starTier: 6, order: 3, label: '★6 - Malice & Menace Series' },
+  primarch_and_qilin: { key: 'primarch_and_qilin', starTier: 6, order: 4, label: '★6 - Primarchs & Huanglong / Qilin' },
+  magna3: { key: 'magna3', starTier: 6, order: 5, label: '★6 - Magna 3 / Omega 3 (M3)' },
+  dragons: { key: 'dragons', starTier: 6, order: 6, label: '★6 - Six Dragons' },
+  hl_gold_bar: { key: 'hl_gold_bar', starTier: 7, order: 7, label: '★7 - Gold Bar / HL Uncap' },
+  endgame: { key: 'endgame', starTier: 8, order: 8, label: '★8 - Endgame HL (Lucilius / Bubs / Belial / World)' },
+  revans: { key: 'revans', starTier: 8, order: 9, label: '★8 - Revans Series' },
+  apex: { key: 'apex', starTier: 9, order: 10, label: '★9 - Apex / Super Endgame' },
+});
+
+// Bagian ini menyusun daftar katalog raid terurut sesuai bintang dan seri untuk API dan UI Dashboard.
+export function getCategorizedRaidCatalog(): CategorizedSearchRaidItem[] {
+  const mapped = SEARCH_RAID_CATALOG.map((entry, idx) => {
+    const category = entry.category || 'other';
+    const meta = RAID_CATEGORY_METADATA[category];
+    return {
+      idx,
+      item: {
+        questId: entry.questId,
+        stageId: entry.stageId,
+        name: entry.name,
+        bossName: entry.bossName || entry.name,
+        category,
+        aliases: [...entry.aliases],
+        starTier: meta ? meta.starTier : 0,
+        categoryLabel: meta ? meta.label : 'Lainnya',
+        categoryOrder: meta ? meta.order : 99,
+      } satisfies CategorizedSearchRaidItem,
+    };
+  });
+
+  mapped.sort((a, b) => {
+    if (a.item.categoryOrder !== b.item.categoryOrder) {
+      return a.item.categoryOrder - b.item.categoryOrder;
+    }
+    return a.idx - b.idx;
+  });
+
+  return mapped.map((m) => m.item);
+}
+
 function matchesTermToken(term: string, token: string): boolean {
   const lowerToken = token.toLowerCase();
   if (!lowerToken) return false;

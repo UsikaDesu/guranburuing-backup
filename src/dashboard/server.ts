@@ -1,4 +1,11 @@
 // src/dashboard/server.ts
+// Peta file:
+// - Tipe data & konstanta path: state job, jadwal kalender, akun, dan file konfigurasi
+// - Lifetime stats & analytics: agregasi metrik run, kecepatan, win rate, dan distribusi klik
+// - Calendar schedules: aturan penjadwalan otomatis berbasis tanggal dan jam
+// - Accounts & environment settings: pengelolaan accounts.config.json, setting .env, dan template JSON
+// - Process runner & macro recorder: start/stop proses bot per akun serta perekaman aksi CDP
+// - CDP screencast hub & HTTP server (startDashboardServer): API REST, SSE real-time, dan preview browser
 import Fastify, { FastifyRequest, FastifyReply } from 'fastify';
 import fastifyCors from '@fastify/cors';
 import fs from 'fs';
@@ -10,6 +17,24 @@ import dotenv from 'dotenv';
 import { AccountRegistry } from '../auth/account-registry.js';
 import { CdpConnectionManager } from '../cdp-connection.js';
 import { validateWorkflowTemplate } from '../templates/template-schema.js';
+import { getCategorizedRaidCatalog } from '../domain/assist/search-raid.catalog.js';
+import {
+  isCaptchaInspectableTargetUrl,
+  isCaptchaDetectedLogLine,
+  isCaptchaResolvedLogLine,
+  collectUniqueCaptchaEventTimestamps,
+  CAPTCHA_INSPECT_EXPRESSION,
+  buildCaptchaSubmitExpression,
+} from './captcha-panel.helper.js';
+import {
+  BossIntelService,
+  detectVikalaSkill2Form,
+  StatusCatalogService,
+  GbfWikiStatusService,
+  RaidStickerCatalogService,
+  sanitizeStickerImageName,
+  normalizeStatusId,
+} from '../engines/universal/index.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,6 +45,7 @@ const ENV_PATH = path.join(ROOT_DIR, '.env');
 const ACCOUNT_SETTINGS_PATH = path.join(ROOT_DIR, 'data', 'dashboard-account-settings.json');
 const ACCOUNT_STATS_PATH = path.join(ROOT_DIR, 'data', 'dashboard-account-stats.json');
 const CALENDAR_SCHEDULES_PATH = path.join(ROOT_DIR, 'data', 'dashboard-calendar-schedules.json');
+const ACCOUNTS_CONFIG_PATH = path.join(ROOT_DIR, 'accounts.config.json');
 const DASHBOARD_HTML_PATH = path.join(ROOT_DIR, 'public', 'dashboard.html');
 
 export interface LogEntry {
@@ -32,7 +58,7 @@ export interface LogEntry {
 
 export interface ActiveJobState {
   running: boolean;
-  kind: 'workflow' | 'daily' | 'daily-host' | null;
+  kind: 'workflow' | 'daily' | 'daily-host' | 'setup' | null;
   accountId: string;
   templateId: string | null;
   runs: number | null; // 0 = infinite
@@ -103,6 +129,9 @@ export interface EditableSettings {
   TICKER_FPS: number;
   ANIMATION_UNLOCK_LOCKS: boolean;
   AUTO_MUTE_GAME: boolean;
+  AUTO_RAID_STICKER: boolean;
+  RAID_STICKER_SLOT: number;
+  RAID_STICKER_ID: string;
   LAST_TEMPLATE_ID?: string;
 }
 
@@ -159,6 +188,7 @@ let calendarSchedules: CalendarScheduleRule[] = [];
 let calendarSchedulesLoaded = false;
 let calendarSchedulerTimer: ReturnType<typeof setInterval> | null = null;
 
+// Bagian ini mengatur inisialisasi dan persistensi statistik klik serta metrik lifetime akun.
 function createEmptyClickStats(): AccountClickStats {
   return {
     totalClicks: 0,
@@ -525,6 +555,7 @@ function formatDateShortId(d: Date): string {
   return `${d.getDate()} ${SHORT_MONTH_NAMES_ID[d.getMonth()] || ''}`;
 }
 
+// Bagian ini mengatur jam server, utilitas tanggal lokal, dan pengelolaan aturan jadwal kalender.
 function getServerClockInfo(nowMs = Date.now()): ServerClockInfo {
   const d = new Date(nowMs);
   const hh = String(d.getHours()).padStart(2, '0');
@@ -670,6 +701,44 @@ function getAllCheckpointsRecord(): Record<string, any> {
   return out;
 }
 
+// Bagian ini mengatur pembacaan/penulisan accounts.config.json, sanitasi ID, dan default port akun baru.
+function loadRawAccountsConfig(): any[] {
+  if (!fs.existsSync(ACCOUNTS_CONFIG_PATH)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(ACCOUNTS_CONFIG_PATH, 'utf-8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRawAccountsConfig(list: any[]): void {
+  fs.writeFileSync(ACCOUNTS_CONFIG_PATH, JSON.stringify(list, null, 2) + '\n', 'utf-8');
+}
+
+function sanitizeAccountId(raw: string): string | null {
+  const cleaned = raw.trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9_-]{0,30}$/.test(cleaned)) return null;
+  return cleaned;
+}
+
+function isPlaceholderCred(val?: string): boolean {
+  const s = String(val || '').trim();
+  if (!s) return true;
+  return /example\.com|your-acc/i.test(s);
+}
+
+function computeNextAccountDefaults(rawList: any[]): { nextId: string; nextPort: number } {
+  const usedIds = new Set(rawList.map(a => String(a?.id || '').toLowerCase()));
+  const usedPorts = new Set(rawList.map(a => Number(a?.cdpPort || 0)));
+  let idx = 1;
+  while (usedIds.has(`acc${idx}`)) idx++;
+  let port = 9225;
+  while (usedPorts.has(port)) port++;
+  return { nextId: `acc${idx}`, nextPort: port };
+}
+
+// Bagian ini mengatur agregasi metrik analitik (run per jam/hari, kecepatan rata-rata, win rate, dan preset).
 function buildAnalyticsSnapshot(): AnalyticsResponse {
   const now = Date.now();
   if (analyticsCache && now - analyticsCache.builtAt < 3000) {
@@ -739,6 +808,7 @@ function buildAnalyticsSnapshot(): AnalyticsResponse {
     allDurSum: number;
     allDurCount: number;
     outcomes: { success: number; failed: number; captcha: number };
+    captchaTimestamps: number[];
   }
 
   const accMap = new Map<string, AccAccumulator>();
@@ -757,6 +827,7 @@ function buildAnalyticsSnapshot(): AnalyticsResponse {
         allDurSum: 0,
         allDurCount: 0,
         outcomes: { success: 0, failed: 0, captcha: 0 },
+        captchaTimestamps: [],
       };
       accMap.set(accountId, acc);
     }
@@ -804,8 +875,10 @@ function buildAnalyticsSnapshot(): AnalyticsResponse {
           const validTs = Number.isFinite(ts) && ts > 0;
           const templateName = String(rec.templateName || 'Workflow').trim() || 'Workflow';
 
-          if (isCaptcha) acc.outcomes.captcha += 1;
-          else if (isSuccess) acc.outcomes.success += 1;
+          if (isCaptcha) {
+            acc.outcomes.captcha += 1;
+            if (validTs) acc.captchaTimestamps.push(ts);
+          } else if (isSuccess) acc.outcomes.success += 1;
           else acc.outcomes.failed += 1;
 
           if (!isCaptcha) {
@@ -894,6 +967,27 @@ function buildAnalyticsSnapshot(): AnalyticsResponse {
   for (const accId of accountIds) {
     const acc = accMap.get(accId)!;
     const st = allStats[accId] || createEmptyAccountStats();
+
+    const extraCaptchaTs = collectUniqueCaptchaEventTimestamps(
+      acc.captchaTimestamps,
+      (st.captchaEvents || []).map(ev => ev.ts)
+    );
+    for (const cts of extraCaptchaTs) {
+      acc.outcomes.captcha += 1;
+      const d = new Date(cts);
+      const hKey = toLocalHourKey(d);
+      const dKey = toLocalDateKey(d);
+      if (hourKeySet.has(hKey)) {
+        const hb = acc.hourly.get(hKey) || { runs: 0, success: 0, failed: 0, captcha: 0, durSum: 0, durCount: 0 };
+        hb.captcha += 1;
+        acc.hourly.set(hKey, hb);
+      }
+      if (dayKeySet.has(dKey)) {
+        const db = acc.daily.get(dKey) || { runs: 0, success: 0, failed: 0, captcha: 0, activeMs: 0 };
+        db.captcha += 1;
+        acc.daily.set(dKey, db);
+      }
+    }
 
     acc.durations.sort((a, b) => a.ts - b.ts);
     const recentDurations = acc.durations.slice(-40);
@@ -1136,6 +1230,7 @@ function recordClickTelemetry(accountId: string, rawLine: string): void {
   }
 }
 
+// Bagian ini mengatur status job berjalan, stop signal, penjadwalan cepat, buffer log, dan SSE broadcast.
 function getStopSignalPath(accountId: string): string {
   const safeId = accountId.replace(/[^a-zA-Z0-9_-]/g, '_');
   return path.join(ROOT_DIR, 'data', `.stop-after-run-${safeId}.flag`);
@@ -1344,13 +1439,16 @@ function appendLog(accountId: string, stream: LogEntry['stream'], rawLine: strin
     st.lastHonors = honorMatch[1];
     stateChanged = true;
   }
-  if (
-    !/Stop on CAPTCHA:/i.test(text) &&
-    /Verification Challenge\s*\/\s*CAPTCHA detected|CAPTCHA DETECTED|Sentinel.*(HALT|FROZEN|verification)/i.test(text)
-  ) {
+  if (isCaptchaDetectedLogLine(text)) {
+    const wasDetected = st.captchaDetected;
     st.captchaDetected = true;
     stateChanged = true;
-    recordCaptchaStat(accountId, st.templateId);
+    if (!wasDetected) {
+      recordCaptchaStat(accountId, st.templateId);
+    }
+  } else if (st.captchaDetected && isCaptchaResolvedLogLine(text)) {
+    st.captchaDetected = false;
+    stateChanged = true;
   }
 
   if (stateChanged) {
@@ -1380,6 +1478,7 @@ function probePortOpen(port: number, timeoutMs = 200): Promise<boolean> {
   });
 }
 
+// Bagian ini mengatur pembacaan/penulisan pengaturan .env per akun, deteksi update GitHub, dan sinkronisasi konfigurasi.
 function readEnvFileValues(): Record<string, string> {
   if (!fs.existsSync(ENV_PATH)) return {};
   try {
@@ -1414,6 +1513,14 @@ function getCurrentSettings(): EditableSettings {
   const muteDietRaw = env.AUTO_MUTE_GAME ?? process.env.AUTO_MUTE_GAME;
   const muteDiet = muteDietRaw === 'true' || muteDietRaw === '1';
 
+  const autoStickerRaw = env.AUTO_RAID_STICKER ?? process.env.AUTO_RAID_STICKER;
+  const autoSticker = autoStickerRaw === undefined ? true : (autoStickerRaw === 'true' || autoStickerRaw === '1');
+
+  const stickerSlotRaw = Number(env.RAID_STICKER_SLOT ?? process.env.RAID_STICKER_SLOT ?? '1');
+  const stickerSlot = Number.isFinite(stickerSlotRaw) ? Math.min(30, Math.max(1, Math.round(stickerSlotRaw))) : 1;
+
+  const stickerId = String(env.RAID_STICKER_ID ?? process.env.RAID_STICKER_ID ?? '').trim();
+
   return {
     SPEED_PROFILE: speed,
     EXECUTION_MODE: mode,
@@ -1422,24 +1529,18 @@ function getCurrentSettings(): EditableSettings {
     TICKER_FPS: fps,
     ANIMATION_UNLOCK_LOCKS: unlock,
     AUTO_MUTE_GAME: muteDiet,
+    AUTO_RAID_STICKER: autoSticker,
+    RAID_STICKER_SLOT: stickerSlot,
+    RAID_STICKER_ID: stickerId,
   };
 }
 
-function saveSettingsToEnv(next: EditableSettings): void {
-  const updates: Record<string, string> = {
-    SPEED_PROFILE: next.SPEED_PROFILE,
-    EXECUTION_MODE: next.EXECUTION_MODE,
-    ANIMATION_SPEEDUP_ENABLED: String(next.ANIMATION_SPEEDUP_ENABLED),
-    ANIMATION_SPEEDUP_SCALE: String(next.ANIMATION_SPEEDUP_SCALE),
-    TICKER_FPS: String(next.TICKER_FPS),
-    ANIMATION_UNLOCK_LOCKS: String(next.ANIMATION_UNLOCK_LOCKS),
-    AUTO_MUTE_GAME: String(next.AUTO_MUTE_GAME),
-  };
-
+function upsertEnvValues(updates: Record<string, string>): void {
   let content = fs.existsSync(ENV_PATH) ? fs.readFileSync(ENV_PATH, 'utf-8') : '';
   const eol = content.includes('\r\n') ? '\r\n' : '\n';
 
-  for (const [key, value] of Object.entries(updates)) {
+  for (const [key, rawValue] of Object.entries(updates)) {
+    const value = String(rawValue ?? '').replace(/[\r\n]/g, '').trim();
     process.env[key] = value;
     const regex = new RegExp(`^${key}=.*$`, 'm');
     if (regex.test(content)) {
@@ -1453,6 +1554,235 @@ function saveSettingsToEnv(next: EditableSettings): void {
   }
 
   fs.writeFileSync(ENV_PATH, content, 'utf-8');
+}
+
+function maskSecret(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.length <= 6) return '****';
+  return '****' + s.slice(-4);
+}
+
+interface UpdateCommitInfo {
+  sha: string;
+  shortSha: string;
+  title: string;
+  body: string;
+  author: string;
+  date: string;
+  url: string;
+}
+
+interface UpdateFileChange {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+}
+
+interface UpdateCheckResult {
+  checkedAt: number;
+  repoSlug: string;
+  repoUrl: string;
+  branch: string;
+  localSha: string;
+  localShortSha: string;
+  localSubject: string;
+  localDate: string;
+  remoteSha: string | null;
+  remoteShortSha: string | null;
+  remoteDate: string | null;
+  status: 'up_to_date' | 'update_available' | 'local_ahead' | 'diverged' | 'offline';
+  aheadBy: number;
+  behindBy: number;
+  updateAvailable: boolean;
+  newCommits: UpdateCommitInfo[];
+  changedFiles: UpdateFileChange[];
+  recentLocalCommits: Array<{ shortSha: string; title: string; date: string }>;
+  error: string | null;
+}
+
+let updateCheckCache: { checkedAt: number; data: UpdateCheckResult } | null = null;
+
+function runGitCommand(cmd: string): string {
+  try {
+    return execSync(`git ${cmd}`, { cwd: ROOT_DIR, encoding: 'utf-8', timeout: 8000 }).trim();
+  } catch {
+    return '';
+  }
+}
+
+function parseGithubRepoSlug(remoteUrl: string): string {
+  const m = remoteUrl.match(/github\.com[:/]([^/]+\/[^/\s]+?)(?:\.git)?$/i);
+  return m ? m[1] : 'UsikaDesu/guranburuing-backup';
+}
+
+async function checkGithubUpdates(force = false): Promise<UpdateCheckResult> {
+  const now = Date.now();
+  if (!force && updateCheckCache && now - updateCheckCache.checkedAt < 10 * 60_000) {
+    return updateCheckCache.data;
+  }
+
+  const remoteUrl = runGitCommand('remote get-url origin');
+  const repoSlug = parseGithubRepoSlug(remoteUrl);
+  const repoUrl = `https://github.com/${repoSlug}`;
+  const branch = runGitCommand('branch --show-current') || 'custom-dashboard';
+  const localSha = runGitCommand('rev-parse HEAD');
+  const localShortSha = runGitCommand('rev-parse --short HEAD') || (localSha ? localSha.slice(0, 7) : 'unknown');
+  const localSubject = runGitCommand('log -1 --format=%s');
+  const localDate = runGitCommand('log -1 --format=%cI');
+
+  const rawRecent = runGitCommand('log -5 --format=%h%x09%cI%x09%s');
+  const recentLocalCommits = rawRecent
+    ? rawRecent
+        .split(/\r?\n/)
+        .map(line => {
+          const [shortSha, date, ...rest] = line.split('\t');
+          return { shortSha: shortSha || '', date: date || '', title: rest.join('\t') || '' };
+        })
+        .filter(c => Boolean(c.shortSha))
+    : [];
+
+  const baseResult: UpdateCheckResult = {
+    checkedAt: now,
+    repoSlug,
+    repoUrl,
+    branch,
+    localSha,
+    localShortSha,
+    localSubject,
+    localDate,
+    remoteSha: null,
+    remoteShortSha: null,
+    remoteDate: null,
+    status: 'offline',
+    aheadBy: 0,
+    behindBy: 0,
+    updateAvailable: false,
+    newCommits: [],
+    changedFiles: [],
+    recentLocalCommits,
+    error: null,
+  };
+
+  if (!localSha) {
+    baseResult.error = 'Repository git lokal tidak ditemukan.';
+    return baseResult;
+  }
+
+  try {
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'gbf-control-panel',
+    };
+
+    const compareUrl = `https://api.github.com/repos/${repoSlug}/compare/${encodeURIComponent(localSha)}...${encodeURIComponent(branch)}`;
+    const compareRes = await fetch(compareUrl, { headers, signal: AbortSignal.timeout(6000) });
+
+    if (compareRes.ok) {
+      const json = (await compareRes.json()) as any;
+      const aheadBy = Number(json.ahead_by || 0);
+      const behindBy = Number(json.behind_by || 0);
+      const commitsArr = Array.isArray(json.commits) ? json.commits : [];
+      const newCommits: UpdateCommitInfo[] = commitsArr
+        .slice()
+        .reverse()
+        .slice(0, 20)
+        .map((c: any) => {
+          const fullMsg = String(c?.commit?.message || '');
+          const lines = fullMsg.split(/\r?\n/);
+          const title = lines[0] || '';
+          const body = lines.slice(1).join('\n').trim();
+          const sha = String(c?.sha || '');
+          return {
+            sha,
+            shortSha: sha.slice(0, 7),
+            title,
+            body,
+            author: String(c?.commit?.author?.name || c?.author?.login || ''),
+            date: String(c?.commit?.author?.date || ''),
+            url: String(c?.html_url || `${repoUrl}/commit/${sha}`),
+          };
+        });
+
+      const filesArr = Array.isArray(json.files) ? json.files : [];
+      const changedFiles: UpdateFileChange[] = filesArr.slice(0, 30).map((f: any) => ({
+        filename: String(f?.filename || ''),
+        status: String(f?.status || 'modified'),
+        additions: Number(f?.additions || 0),
+        deletions: Number(f?.deletions || 0),
+      }));
+
+      const topRemote = newCommits[0];
+      const remoteSha = topRemote ? topRemote.sha : localSha;
+      const status: UpdateCheckResult['status'] =
+        aheadBy > 0 && behindBy > 0
+          ? 'diverged'
+          : aheadBy > 0
+          ? 'update_available'
+          : behindBy > 0
+          ? 'local_ahead'
+          : 'up_to_date';
+
+      const result: UpdateCheckResult = {
+        ...baseResult,
+        remoteSha,
+        remoteShortSha: remoteSha.slice(0, 7),
+        remoteDate: topRemote ? topRemote.date : localDate,
+        status,
+        aheadBy,
+        behindBy,
+        updateAvailable: aheadBy > 0,
+        newCommits,
+        changedFiles,
+      };
+      updateCheckCache = { checkedAt: now, data: result };
+      return result;
+    }
+
+    // Fallback: local commit is ahead / not pushed yet (GitHub compare returns 404)
+    const listUrl = `https://api.github.com/repos/${repoSlug}/commits?sha=${encodeURIComponent(branch)}&per_page=8`;
+    const listRes = await fetch(listUrl, { headers, signal: AbortSignal.timeout(6000) });
+    if (listRes.ok) {
+      const commitsList = (await listRes.json()) as any[];
+      const top = Array.isArray(commitsList) ? commitsList[0] : null;
+      const remoteSha = top?.sha ? String(top.sha) : null;
+      const remoteDate = top?.commit?.author?.date ? String(top.commit.author.date) : null;
+      const result: UpdateCheckResult = {
+        ...baseResult,
+        remoteSha,
+        remoteShortSha: remoteSha ? remoteSha.slice(0, 7) : null,
+        remoteDate,
+        status: remoteSha && remoteSha === localSha ? 'up_to_date' : 'local_ahead',
+        aheadBy: 0,
+        behindBy: remoteSha && remoteSha !== localSha ? 1 : 0,
+        updateAvailable: false,
+      };
+      updateCheckCache = { checkedAt: now, data: result };
+      return result;
+    }
+
+    baseResult.error = `GitHub API mengembalikan HTTP ${compareRes.status}`;
+    return baseResult;
+  } catch (err: any) {
+    baseResult.error = `Tidak dapat terhubung ke GitHub (${err?.message || 'offline'})`;
+    return baseResult;
+  }
+}
+
+function saveSettingsToEnv(next: EditableSettings): void {
+  upsertEnvValues({
+    SPEED_PROFILE: next.SPEED_PROFILE,
+    EXECUTION_MODE: next.EXECUTION_MODE,
+    ANIMATION_SPEEDUP_ENABLED: String(next.ANIMATION_SPEEDUP_ENABLED),
+    ANIMATION_SPEEDUP_SCALE: String(next.ANIMATION_SPEEDUP_SCALE),
+    TICKER_FPS: String(next.TICKER_FPS),
+    ANIMATION_UNLOCK_LOCKS: String(next.ANIMATION_UNLOCK_LOCKS),
+    AUTO_MUTE_GAME: String(next.AUTO_MUTE_GAME),
+    AUTO_RAID_STICKER: String(next.AUTO_RAID_STICKER),
+    RAID_STICKER_SLOT: String(next.RAID_STICKER_SLOT),
+    RAID_STICKER_ID: String(next.RAID_STICKER_ID || ''),
+  });
 }
 
 function normalizeEditableSettings(raw: Partial<EditableSettings> | null | undefined, base: EditableSettings): EditableSettings {
@@ -1484,6 +1814,20 @@ function normalizeEditableSettings(raw: Partial<EditableSettings> | null | undef
       ? raw.AUTO_MUTE_GAME
       : base.AUTO_MUTE_GAME;
 
+  const autoSticker =
+    typeof raw?.AUTO_RAID_STICKER === 'boolean'
+      ? raw.AUTO_RAID_STICKER
+      : base.AUTO_RAID_STICKER;
+
+  const stickerSlotNum = Number(raw?.RAID_STICKER_SLOT ?? base.RAID_STICKER_SLOT);
+  const stickerSlot = Number.isFinite(stickerSlotNum)
+    ? Math.min(30, Math.max(1, Math.round(stickerSlotNum)))
+    : base.RAID_STICKER_SLOT;
+
+  const stickerId = typeof raw?.RAID_STICKER_ID === 'string'
+    ? raw.RAID_STICKER_ID.trim().slice(0, 64)
+    : base.RAID_STICKER_ID;
+
   return {
     SPEED_PROFILE: speed,
     EXECUTION_MODE: mode,
@@ -1492,6 +1836,9 @@ function normalizeEditableSettings(raw: Partial<EditableSettings> | null | undef
     TICKER_FPS: fps,
     ANIMATION_UNLOCK_LOCKS: unlock,
     AUTO_MUTE_GAME: muteDiet,
+    AUTO_RAID_STICKER: autoSticker,
+    RAID_STICKER_SLOT: stickerSlot,
+    RAID_STICKER_ID: stickerId,
     LAST_TEMPLATE_ID: typeof raw?.LAST_TEMPLATE_ID === 'string' && raw.LAST_TEMPLATE_ID.trim()
       ? raw.LAST_TEMPLATE_ID.trim()
       : base.LAST_TEMPLATE_ID,
@@ -1547,6 +1894,7 @@ function rememberLastTemplateForAccount(accountId: string, templateId: string): 
   saveSettingsForAccount(accountId, { ...cur, LAST_TEMPLATE_ID: templateId });
 }
 
+// Bagian ini mengatur pembacaan daftar template JSON, sanitasi ID template, dan penghentian proses runner.
 function listTemplateSummaries() {
   if (!fs.existsSync(TEMPLATES_DIR)) return [];
   const files = fs.readdirSync(TEMPLATES_DIR).filter(f => f.endsWith('.json')).sort();
@@ -1696,6 +2044,15 @@ interface RecordedMacroStep {
   ts: number;
 }
 
+interface PendingRecordedSkill {
+  stepRef: RecordedMacroStep;
+  character: number;
+  skill: number;
+  name?: string;
+  pendingChoices: Array<{ index: number; id?: string; label?: string }>;
+  ts: number;
+}
+
 interface AccountMacroRecorder {
   active: boolean;
   accountId: string;
@@ -1710,18 +2067,48 @@ interface AccountMacroRecorder {
   fullAutoActive: boolean;
   resultReached: boolean;
   steps: RecordedMacroStep[];
+  pendingSkills: PendingRecordedSkill[];
   lastHint: {
-    kind: 'skill' | 'summon' | 'quick_call' | null;
+    kind: 'skill' | 'summon' | 'quick_call' | 'attack' | 'potion' | null;
     character?: number;
     skill?: number;
     slot?: number;
     summonId?: string;
     name?: string;
+    potionType?: 'green' | 'blue' | 'elixir';
+    pendingTargetCharacter?: number;
+    pendingChoices?: Array<{ index: number; id?: string; label?: string }>;
     ts: number;
   };
   listenerRef: ((method: string, params: any) => void) | null;
   listenerSession: CdpPreviewSession | null;
   injectedScriptId: string | null;
+}
+
+// Bagian ini mengatur Macro Recorder berbasis injeksi CDP dan penyusunan template JSON dari rekaman klik.
+function formatRecordedSkillLabel(
+  cNum: number,
+  sNum: number,
+  targetChar?: number,
+  choices?: Array<number | string>,
+  choiceLabels?: string[],
+  abilName?: string,
+  skillPhase?: 'field' | 'buff'
+): string {
+  const choiceSummary =
+    Array.isArray(choiceLabels) && choiceLabels.length > 0
+      ? ` [${choiceLabels.join(', ')}]`
+      : Array.isArray(choices) && choices.length > 0
+        ? ` [Opsi: ${choices.join(', ')}]`
+        : '';
+  const phaseTag = skillPhase === 'field' ? ' [Field: Utopia]' : skillPhase === 'buff' ? ' [Buff: Allies]' : '';
+  return (
+    `Skill C${cNum}S${sNum}` +
+    (targetChar && targetChar >= 1 && targetChar <= 4 ? ` -> C${targetChar}` : '') +
+    choiceSummary +
+    phaseTag +
+    (abilName ? ` (${abilName})` : '')
+  );
 }
 
 const macroRecorders = new Map<string, AccountMacroRecorder>();
@@ -1749,12 +2136,113 @@ const MACRO_RECORDER_OBSERVER_SCRIPT = `
     }
   }
 
+  function isGameAutoActive() {
+    try {
+      var st = window.stage;
+      var gs = st && st.gGameStatus;
+      if (gs && (gs.auto === 1 || gs.auto === true || gs.auto_flag === 1 || gs.auto_attack === 1)) {
+        return true;
+      }
+      var autoBtn = document.querySelector('.btn-auto, .btn-ability-auto, #btn-auto, .prt-auto-status');
+      if (autoBtn) {
+        var cls = String(autoBtn.className || '');
+        if ((cls.includes('active') || cls.includes(' on') || cls.startsWith('on')) && !cls.includes('off') && !cls.includes('disabled')) {
+          return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  var lastAutoClickAt = 0;
+  var lastSkillPressKey = '';
+  var lastSkillPressAt = 0;
+
   function onPointer(ev) {
     if (!window.__gbfMacroObserverActive) return;
     var el = ev.target;
     if (!el || typeof el.closest !== 'function') return;
 
-    // 1. Skill click hint
+    // 0. Multi-phase / Multi-choice skill popup clicks (must precede main skill bar detection)
+    var popEl = el.closest('#pop, .pop-usual, .pop-select-member, .pop-select-ability, .pop-target, .pop-ability, .prt-popup-body');
+    if (popEl) {
+      var popStyle = window.getComputedStyle(popEl);
+      if (popStyle && popStyle.display !== 'none' && popStyle.visibility !== 'hidden') {
+        if (el.closest('.btn-usual-cancel, .btn-close, .btn-usual-close')) {
+          emit({ type: 'popup_cancel_hint', turn: getTurn() });
+          return;
+        }
+        var potionEl = el.closest('.lis-item, .btn-temporary-small, .btn-temporary-large, .btn-temporary-elixir, .btn-item-small, .btn-item-all, [item-id], [data-item-id]');
+        if (potionEl) {
+          var pCls = String(potionEl.className || '');
+          var pItemId = String(potionEl.getAttribute('item-id') || potionEl.getAttribute('data-item-id') || '').trim();
+          var pTxt = String(potionEl.textContent || '');
+          var pTypeHint = '';
+          if (pItemId === '2' || pCls.includes('item-large') || pCls.includes('temporary-large') || pCls.includes('item-all') || /blue\s*potion|オールポーション/i.test(pTxt)) {
+            pTypeHint = 'blue';
+          } else if (pItemId === '3' || pCls.includes('elixir') || /full\s*elixir|elixir|エリクシール/i.test(pTxt)) {
+            pTypeHint = 'elixir';
+          } else if (pItemId === '1' || pCls.includes('item-small') || pCls.includes('temporary-small') || /green\s*potion|キュアポーション/i.test(pTxt)) {
+            pTypeHint = 'green';
+          }
+          if (pTypeHint) {
+            emit({ type: 'potion_hint', potionType: pTypeHint, itemId: pItemId, turn: getTurn() });
+            return;
+          }
+        }
+        if (el.closest('.btn-usual-ok, .btn-ok, .btn-confirm, .btn-submit')) {
+          return;
+        }
+        var targetCharEl = el.closest('.lis-character0, .lis-character1, .lis-character2, .lis-character3, .btn-command-character[pos], .prt-member [pos]');
+        if (targetCharEl) {
+          var tCharNum = 0;
+          var tcCls = String(targetCharEl.className || '').match(/lis-character(\\d)/);
+          if (tcCls) {
+            tCharNum = Number(tcCls[1]) + 1;
+          } else {
+            var tcPos = targetCharEl.getAttribute('pos');
+            if (tcPos !== null && tcPos !== '') tCharNum = Number(tcPos) + 1;
+          }
+          if (tCharNum >= 1 && tCharNum <= 4) {
+            emit({ type: 'popup_target_hint', targetCharacter: tCharNum, turn: getTurn() });
+            return;
+          }
+        }
+        var choiceEl = el.closest('.lis-ability, .lis-select, .btn-select, .btn-ability, [data-choice-id], [data-ability-id], [data-select-id], [ability-id], .prt-choice-list > *, .prt-ability-list > *, .prt-select-list > *');
+        if (choiceEl && popEl.contains(choiceEl)) {
+          var parentList = choiceEl.parentElement || popEl;
+          var siblings = Array.from(parentList.children).filter(function(node) {
+            if (!node || typeof node.matches !== 'function') return false;
+            if (node.matches('.btn-usual-ok, .btn-usual-cancel, .btn-close, .btn-ok, .btn-cancel, script, style')) return false;
+            var r = node.getBoundingClientRect ? node.getBoundingClientRect() : null;
+            return r ? (r.width > 0 && r.height > 0) : true;
+          });
+          var choiceIdx = siblings.indexOf(choiceEl) + 1;
+          if (choiceIdx <= 0) {
+            var posAttrChoice = choiceEl.getAttribute('pos');
+            if (posAttrChoice !== null && posAttrChoice !== '') choiceIdx = Number(posAttrChoice) + 1;
+          }
+          var choiceId =
+            choiceEl.getAttribute('data-choice-id') ||
+            choiceEl.getAttribute('choice-id') ||
+            choiceEl.getAttribute('ability-id') ||
+            choiceEl.getAttribute('data-ability-id') ||
+            choiceEl.getAttribute('data-select-id') ||
+            choiceEl.getAttribute('value') ||
+            '';
+          var labelRaw =
+            choiceEl.getAttribute('ability-name') ||
+            (choiceEl.querySelector && (choiceEl.querySelector('.txt-ability-name, .prt-ability-name, .txt-name, .name') || {}).textContent) ||
+            choiceEl.textContent ||
+            '';
+          var choiceLabel = String(labelRaw).split(/\\r?\\n/)[0].replace(/\\s+/g, ' ').trim().slice(0, 42);
+          emit({ type: 'popup_choice_hint', choiceIndex: choiceIdx > 0 ? choiceIdx : 1, choiceId: String(choiceId), choiceLabel: choiceLabel, turn: getTurn() });
+          return;
+        }
+      }
+    }
+
+    // 1. Skill click hint (recorded immediately when pressed or queued)
     var abilEl = el.closest('[class*="ability-character-num-"], .lis-ability');
     if (abilEl) {
       var cls = String(abilEl.className || '');
@@ -1775,7 +2263,43 @@ const MACRO_RECORDER_OBSERVER_SCRIPT = `
         }
       }
       if (charNum >= 1 && charNum <= 4 && skillNum >= 1 && skillNum <= 4) {
-        var abilName = (abilEl.getAttribute && abilEl.getAttribute('ability-name')) || '';
+        var container = (abilEl.closest && abilEl.closest('.lis-ability')) || abilEl;
+        var recast = (container.getAttribute && container.getAttribute('ability-recast')) || (abilEl.getAttribute && abilEl.getAttribute('ability-recast')) || '';
+        var isQueued =
+          (container.classList && (container.classList.contains('btn-ability-wait') || container.classList.contains('ability-wait'))) ||
+          Boolean(container.querySelector && container.querySelector('.ico-ability-wait, .prt-ability-wait'));
+        var pressKey = charNum + '-' + skillNum;
+        var pressNow = Date.now();
+        if (lastSkillPressKey === pressKey && pressNow - lastSkillPressAt < 350) {
+          return;
+        }
+        lastSkillPressKey = pressKey;
+        lastSkillPressAt = pressNow;
+
+        if (isQueued) {
+          emit({ type: 'skill_unqueue', character: charNum, skill: skillNum, turn: getTurn() });
+          return;
+        }
+
+        var isUnavailable =
+          (container.classList && (container.classList.contains('btn-ability-unavailable') || container.classList.contains('btn-ability-off') || container.classList.contains('tmp-unusable'))) ||
+          (recast !== '' && recast !== '0');
+        if (isUnavailable) {
+          return;
+        }
+
+        var abilName = (abilEl.getAttribute && abilEl.getAttribute('ability-name')) || (container.getAttribute && container.getAttribute('ability-name')) || '';
+        if (!abilName) {
+          try {
+            var stMap = window.stage && window.stage.pJsnData && window.stage.pJsnData.ability;
+            if (stMap) {
+              var charObj = stMap[String(charNum)] || stMap[String(charNum - 1)];
+              var abData = charObj && charObj.list && charObj.list[String(skillNum)];
+              var abItem = Array.isArray(abData) ? abData[0] : abData;
+              if (abItem && abItem['ability-name']) abilName = String(abItem['ability-name']);
+            }
+          } catch (e) {}
+        }
         emit({ type: 'skill_hint', character: charNum, skill: skillNum, name: abilName, turn: getTurn() });
         return;
       }
@@ -1800,11 +2324,25 @@ const MACRO_RECORDER_OBSERVER_SCRIPT = `
       }
     }
 
-    // 4. Full Auto / Semi Auto button
+    // 3b. Manual Attack button hint
+    if (el.closest('.btn-attack-start')) {
+      emit({ type: 'attack_hint', turn: getTurn(), autoActive: isGameAutoActive() });
+      return;
+    }
+
+    // 4. Full Auto / Semi Auto button (debounced + post-click state sync)
     var autoEl = el.closest('.btn-auto, .btn-ability-auto, #btn-auto');
     if (autoEl) {
+      var now = Date.now();
+      if (now - lastAutoClickAt < 250) return;
+      lastAutoClickAt = now;
       var isSemi = String(autoEl.className || '').includes('semi');
-      emit({ type: 'auto_click', mode: isSemi ? 'semi' : 'full', turn: getTurn() });
+      var wasActive = isGameAutoActive();
+      emit({ type: 'auto_click', mode: isSemi ? 'semi' : 'full', wasActive: wasActive, turn: getTurn() });
+      setTimeout(function() {
+        if (!window.__gbfMacroObserverActive) return;
+        emit({ type: 'auto_sync', active: isGameAutoActive(), mode: isSemi ? 'semi' : 'full', turn: getTurn() });
+      }, 120);
       return;
     }
 
@@ -1839,8 +2377,14 @@ const MACRO_RECORDER_OBSERVER_SCRIPT = `
   document.addEventListener('pointerdown', onPointer, true);
   window.addEventListener('hashchange', function() {
     if (!window.__gbfMacroObserverActive) return;
-    emit({ type: 'hash_change', url: window.location.href, hash: window.location.hash, turn: getTurn() });
+    emit({ type: 'hash_change', url: window.location.href, hash: window.location.hash, turn: getTurn(), autoActive: isGameAutoActive() });
   });
+  setTimeout(function() {
+    if (!window.__gbfMacroObserverActive) return;
+    if (/^#(raid(_multi|_semi)?|battle)\\/\\d+|replicard\\/battle/.test(window.location.hash || '')) {
+      emit({ type: 'auto_sync', active: isGameAutoActive(), turn: getTurn() });
+    }
+  }, 350);
 })();
 `;
 
@@ -1971,6 +2515,7 @@ function handleRecorderUrlUpdate(rec: AccountMacroRecorder, url: string, isFrame
 
   if (hash.startsWith('#result/') || hash.startsWith('#result_multi/')) {
     rec.inBattle = false;
+    rec.fullAutoActive = false;
     if (!rec.resultReached) {
       rec.resultReached = true;
       const alreadyHasConfirm = rec.steps.some(s => s.step.code === 'confirm_result');
@@ -2036,6 +2581,7 @@ async function startMacroRecorder(accountId: string, port: number): Promise<{ ok
     fullAutoActive: false,
     resultReached: false,
     steps: [],
+    pendingSkills: [],
     lastHint: { kind: null, ts: 0 },
     listenerRef: null,
     listenerSession: session,
@@ -2074,13 +2620,151 @@ async function startMacroRecorder(accountId: string, port: number): Promise<{ ok
         rec.currentTurn = ev.turn;
       }
       if (ev.type === 'skill_hint') {
-        rec.lastHint = { kind: 'skill', character: ev.character, skill: ev.skill, name: ev.name, ts: Date.now() };
+        const safeC = Math.max(1, Math.min(4, Number(ev.character || 1) || 1));
+        const safeS = Math.max(1, Math.min(4, Number(ev.skill || 1) || 1));
+        const abilName = String(ev.name || '').trim() || undefined;
+        const detectedPhase = detectVikalaSkill2Form({ abilityName: abilName }) || undefined;
+        const nowTs = Date.now();
+        rec.pendingSkills = rec.pendingSkills.filter(p => nowTs - p.ts < 60000);
+        const stepObj: Record<string, any> = {
+          code: 'skill',
+          character: safeC,
+          skill: safeS,
+          ensureCast: true,
+          waitForNetwork: 'ability_result.json',
+        };
+        if (detectedPhase) stepObj.skillPhase = detectedPhase;
+        const lbl = formatRecordedSkillLabel(safeC, safeS, undefined, undefined, undefined, abilName, detectedPhase);
+        recordMacroStep(rec, stepObj, lbl);
+        const committedRef = rec.steps[rec.steps.length - 1];
+        rec.pendingSkills.push({
+          stepRef: committedRef,
+          character: safeC,
+          skill: safeS,
+          name: abilName,
+          pendingChoices: [],
+          ts: nowTs,
+        });
+        rec.lastHint = {
+          kind: 'skill',
+          character: safeC,
+          skill: safeS,
+          name: abilName,
+          pendingTargetCharacter: undefined,
+          pendingChoices: [],
+          ts: nowTs,
+        };
+      } else if (ev.type === 'skill_unqueue') {
+        const cNum = Number(ev.character || 0);
+        const sNum = Number(ev.skill || 0);
+        for (let idx = rec.pendingSkills.length - 1; idx >= 0; idx--) {
+          const item = rec.pendingSkills[idx];
+          if (item.character === cNum && item.skill === sNum) {
+            rec.pendingSkills.splice(idx, 1);
+            const stepIdx = rec.steps.indexOf(item.stepRef);
+            if (stepIdx !== -1) rec.steps.splice(stepIdx, 1);
+            broadcastRecorderUpdate(rec.accountId);
+            break;
+          }
+        }
+      } else if (ev.type === 'potion_hint') {
+        const pHint = ev.potionType === 'blue' ? 'blue' : (ev.potionType === 'elixir' ? 'elixir' : 'green');
+        rec.lastHint = {
+          kind: 'potion',
+          potionType: pHint,
+          ts: Date.now(),
+        };
+      } else if (ev.type === 'popup_target_hint') {
+        const tc = Number(ev.targetCharacter || 0);
+        if (rec.lastHint.kind === 'potion') {
+          if (tc >= 1 && tc <= 4) rec.lastHint.pendingTargetCharacter = tc;
+          rec.lastHint.ts = Date.now();
+        } else {
+          const latest = rec.pendingSkills[rec.pendingSkills.length - 1];
+          if (latest && tc >= 1 && tc <= 4) {
+            latest.stepRef.step.targetCharacter = tc;
+            latest.stepRef.label = formatRecordedSkillLabel(
+              latest.character,
+              latest.skill,
+              tc,
+              latest.stepRef.step.skillChoices,
+              latest.stepRef.step.skillChoiceLabels,
+              latest.name,
+              latest.stepRef.step.skillPhase
+            );
+            latest.ts = Date.now();
+            broadcastRecorderUpdate(rec.accountId);
+          }
+          if (rec.lastHint.kind === 'skill') {
+            if (tc >= 1 && tc <= 4) rec.lastHint.pendingTargetCharacter = tc;
+            rec.lastHint.ts = Date.now();
+          }
+        }
+      } else if (ev.type === 'popup_choice_hint') {
+        const idx = Math.max(1, Math.min(20, Number(ev.choiceIndex || 1) || 1));
+        const cid = String(ev.choiceId || '').trim() || undefined;
+        const clbl = String(ev.choiceLabel || '').trim() || undefined;
+        const latest = rec.pendingSkills[rec.pendingSkills.length - 1];
+        if (latest) {
+          const existingPos = latest.pendingChoices.findIndex(item => item.index === idx && item.id === cid);
+          if (existingPos !== -1) {
+            latest.pendingChoices.splice(existingPos, 1);
+          } else if (latest.pendingChoices.length < 10) {
+            latest.pendingChoices.push({ index: idx, id: cid, label: clbl });
+          }
+          if (latest.pendingChoices.length > 0) {
+            latest.stepRef.step.skillChoices = latest.pendingChoices.map(c => c.index || c.label || c.id || 1);
+            const cleanLabels = latest.pendingChoices.map(c => c.label).filter((v): v is string => Boolean(v));
+            if (cleanLabels.length > 0) latest.stepRef.step.skillChoiceLabels = cleanLabels;
+            else delete latest.stepRef.step.skillChoiceLabels;
+          } else {
+            delete latest.stepRef.step.skillChoices;
+            delete latest.stepRef.step.skillChoiceLabels;
+          }
+          latest.stepRef.label = formatRecordedSkillLabel(
+            latest.character,
+            latest.skill,
+            latest.stepRef.step.targetCharacter,
+            latest.stepRef.step.skillChoices,
+            latest.stepRef.step.skillChoiceLabels,
+            latest.name,
+            latest.stepRef.step.skillPhase
+          );
+          latest.ts = Date.now();
+          broadcastRecorderUpdate(rec.accountId);
+        }
+        if (rec.lastHint.kind === 'skill') {
+          const list = Array.isArray(rec.lastHint.pendingChoices) ? [...rec.lastHint.pendingChoices] : [];
+          const existingPos = list.findIndex(item => item.index === idx && item.id === cid);
+          if (existingPos !== -1) list.splice(existingPos, 1);
+          else if (list.length < 10) list.push({ index: idx, id: cid, label: clbl });
+          rec.lastHint.pendingChoices = list;
+          rec.lastHint.ts = Date.now();
+        }
+      } else if (ev.type === 'popup_cancel_hint') {
+        if (rec.lastHint.kind === 'potion') {
+          rec.lastHint = { kind: null, ts: 0 };
+        } else {
+          const latest = rec.pendingSkills.pop();
+          if (latest) {
+            const stepIdx = rec.steps.indexOf(latest.stepRef);
+            if (stepIdx !== -1) rec.steps.splice(stepIdx, 1);
+            broadcastRecorderUpdate(rec.accountId);
+          }
+          if (rec.lastHint.kind === 'skill') {
+            rec.lastHint.pendingTargetCharacter = undefined;
+            rec.lastHint.pendingChoices = [];
+          }
+        }
       } else if (ev.type === 'quick_summon_hint') {
         rec.lastHint = { kind: 'quick_call', ts: Date.now() };
       } else if (ev.type === 'summon_hint') {
         rec.lastHint = { kind: 'summon', slot: ev.slot, summonId: ev.summonId, name: ev.name, ts: Date.now() };
+      } else if (ev.type === 'attack_hint') {
+        rec.lastHint = { kind: 'attack', ts: Date.now() };
       } else if (ev.type === 'auto_click') {
-        rec.fullAutoActive = !rec.fullAutoActive;
+        const nextActive = typeof ev.wasActive === 'boolean' ? !ev.wasActive : !rec.fullAutoActive;
+        rec.fullAutoActive = nextActive;
         if (rec.fullAutoActive) {
           const mode = ev.mode === 'semi' ? 'semi' : 'full';
           const alreadyHasAuto = rec.steps.length > 0 && rec.steps[rec.steps.length - 1].step.code === 'auto';
@@ -2090,6 +2774,30 @@ async function startMacroRecorder(accountId: string, port: number): Promise<{ ok
               { code: 'auto', mode, reloadAfterAttack: false, delayAfterMs: 400, timeoutMs: 600000 },
               mode === 'semi' ? 'Semi Auto' : 'Full Auto'
             );
+          } else {
+            broadcastRecorderUpdate(rec.accountId);
+          }
+        } else {
+          broadcastRecorderUpdate(rec.accountId);
+        }
+      } else if (ev.type === 'auto_sync') {
+        const synced = Boolean(ev.active);
+        if (rec.fullAutoActive !== synced) {
+          rec.fullAutoActive = synced;
+          if (synced) {
+            const mode = ev.mode === 'semi' ? 'semi' : 'full';
+            const alreadyHasAuto = rec.steps.length > 0 && rec.steps[rec.steps.length - 1].step.code === 'auto';
+            if (!alreadyHasAuto) {
+              recordMacroStep(
+                rec,
+                { code: 'auto', mode, reloadAfterAttack: false, delayAfterMs: 400, timeoutMs: 600000 },
+                mode === 'semi' ? 'Semi Auto' : 'Full Auto'
+              );
+            } else {
+              broadcastRecorderUpdate(rec.accountId);
+            }
+          } else {
+            broadcastRecorderUpdate(rec.accountId);
           }
         }
       } else if (ev.type === 'guard_click') {
@@ -2136,18 +2844,71 @@ async function startMacroRecorder(accountId: string, port: number): Promise<{ ok
       }
 
       if (reqUrl.includes('ability_result.json')) {
-        // Ignore auto-casted skills while Full Auto is active
-        if (rec.fullAutoActive) return;
+        const nowNetTs = Date.now();
+        rec.pendingSkills = rec.pendingSkills.filter(p => nowNetTs - p.ts < 60000);
 
         const charFromNet = postObj && postObj.ability_character_num !== undefined ? Number(postObj.ability_character_num) + 1 : 0;
         const aimFromNet = postObj && postObj.ability_aim_num !== undefined && postObj.ability_aim_num !== '' ? Number(postObj.ability_aim_num) + 1 : 0;
         const abilId = postObj && postObj.ability_id ? String(postObj.ability_id) : '';
-        const hintFresh = rec.lastHint.kind === 'skill' && Date.now() - rec.lastHint.ts < 6000;
+
+        const netChoiceRaw: Array<string | number> = [];
+        for (const key of ['ability_sub_param', 'select_list', 'choice_list', 'select_id', 'choice_id', 'ability_choice', 'sub_ability_id']) {
+          const val = postObj?.[key];
+          if (Array.isArray(val)) {
+            for (const v of val) {
+              if (v !== undefined && v !== null && String(v).trim() !== '') netChoiceRaw.push(v);
+            }
+          } else if (val !== undefined && val !== null && String(val).trim() !== '' && String(val) !== '0') {
+            netChoiceRaw.push(val);
+          }
+        }
+
+        // Deduplicate against skills already recorded immediately on button press (FIFO queue)
+        let matchedIdx = -1;
+        if (charFromNet >= 1 && charFromNet <= 4) {
+          matchedIdx = rec.pendingSkills.findIndex(p => p.character === charFromNet);
+        } else if (rec.pendingSkills.length > 0) {
+          matchedIdx = 0;
+        }
+        if (matchedIdx !== -1) {
+          const matched = rec.pendingSkills.splice(matchedIdx, 1)[0];
+          let enriched = false;
+          if (aimFromNet >= 1 && aimFromNet <= 4 && !matched.stepRef.step.targetCharacter) {
+            matched.stepRef.step.targetCharacter = aimFromNet;
+            enriched = true;
+          }
+          if (netChoiceRaw.length > 0 && (!Array.isArray(matched.stepRef.step.skillChoices) || matched.stepRef.step.skillChoices.length === 0)) {
+            matched.stepRef.step.skillChoices = netChoiceRaw.map(v => (/^\d+$/.test(String(v)) ? Number(v) : String(v)));
+            enriched = true;
+          }
+          if (enriched) {
+            matched.stepRef.label = formatRecordedSkillLabel(
+              matched.character,
+              matched.skill,
+              matched.stepRef.step.targetCharacter,
+              matched.stepRef.step.skillChoices,
+              matched.stepRef.step.skillChoiceLabels,
+              matched.name,
+              matched.stepRef.step.skillPhase
+            );
+            broadcastRecorderUpdate(rec.accountId);
+          }
+          return;
+        }
+
+        const hintFresh = rec.lastHint.kind === 'skill' && nowNetTs - rec.lastHint.ts < 25000;
+        // Ignore auto-casted skills while Full Auto is active unless the user manually clicked a skill
+        if (rec.fullAutoActive && !hintFresh) return;
+
+        const pendingTargetChar = hintFresh && rec.lastHint.pendingTargetCharacter ? rec.lastHint.pendingTargetCharacter : 0;
+        const pendingChoicesSnap = hintFresh && Array.isArray(rec.lastHint.pendingChoices) ? [...rec.lastHint.pendingChoices] : [];
+        const finalTargetChar = aimFromNet >= 1 && aimFromNet <= 4 ? aimFromNet : (pendingTargetChar >= 1 && pendingTargetChar <= 4 ? pendingTargetChar : 0);
 
         const commitSkill = (cNum: number, sNum: number, abilName?: string) => {
           if (!rec.active) return;
           const safeC = cNum >= 1 && cNum <= 4 ? cNum : 1;
           const safeS = sNum >= 1 && sNum <= 4 ? sNum : 1;
+          const detectedPhase = detectVikalaSkill2Form({ abilityName: abilName }) || undefined;
           const stepObj: Record<string, any> = {
             code: 'skill',
             character: safeC,
@@ -2155,10 +2916,26 @@ async function startMacroRecorder(accountId: string, port: number): Promise<{ ok
             ensureCast: true,
             waitForNetwork: 'ability_result.json',
           };
-          if (aimFromNet >= 1 && aimFromNet <= 4) {
-            stepObj.targetCharacter = aimFromNet;
+          if (detectedPhase) stepObj.skillPhase = detectedPhase;
+          if (finalTargetChar >= 1 && finalTargetChar <= 4) {
+            stepObj.targetCharacter = finalTargetChar;
           }
-          const lbl = `Skill C${safeC}S${safeS}` + (aimFromNet >= 1 && aimFromNet <= 4 ? ` -> C${aimFromNet}` : '') + (abilName ? ` (${abilName})` : '');
+          if (pendingChoicesSnap.length > 0) {
+            stepObj.skillChoices = pendingChoicesSnap.map(c => c.index || c.label || c.id || 1);
+            const cleanLabels = pendingChoicesSnap.map(c => c.label).filter((v): v is string => Boolean(v));
+            if (cleanLabels.length > 0) stepObj.skillChoiceLabels = cleanLabels;
+          } else if (netChoiceRaw.length > 0) {
+            stepObj.skillChoices = netChoiceRaw.map(v => (/^\d+$/.test(String(v)) ? Number(v) : String(v)));
+          }
+          const lbl = formatRecordedSkillLabel(
+            safeC,
+            safeS,
+            finalTargetChar,
+            stepObj.skillChoices,
+            stepObj.skillChoiceLabels,
+            abilName,
+            detectedPhase
+          );
           recordMacroStep(rec, stepObj, lbl);
         };
 
@@ -2200,8 +2977,9 @@ async function startMacroRecorder(accountId: string, port: number): Promise<{ ok
       }
 
       if (reqUrl.includes('summon_result.json')) {
-        if (rec.fullAutoActive) return;
         const hintAge = Date.now() - rec.lastHint.ts;
+        const summonHintFresh = (rec.lastHint.kind === 'quick_call' || rec.lastHint.kind === 'summon') && hintAge < 8000;
+        if (rec.fullAutoActive && !summonHintFresh) return;
         if (rec.lastHint.kind === 'quick_call' && hintAge < 5000) {
           rec.lastHint = { kind: null, ts: 0 };
           recordMacroStep(rec, { code: 'quick_call', waitForNetwork: 'summon_result.json' }, 'Quick Summon');
@@ -2246,8 +3024,34 @@ async function startMacroRecorder(accountId: string, port: number): Promise<{ ok
       }
 
       if (reqUrl.includes('normal_attack_result.json')) {
-        if (rec.fullAutoActive) return;
-        const turnNow = rec.currentTurn;
+        const attackHintFresh = rec.lastHint.kind === 'attack' && Date.now() - rec.lastHint.ts < 6000;
+        const netTurn = postObj && Number(postObj.turn) > 0 ? Number(postObj.turn) : 0;
+        const turnNow = Math.max(rec.currentTurn, netTurn);
+
+        if (rec.fullAutoActive && !attackHintFresh) {
+          // Keep live turn counter and Full Auto step label advancing instead of appearing frozen
+          rec.currentTurn = turnNow + 1;
+          for (let i = rec.steps.length - 1; i >= 0; i--) {
+            if (rec.steps[i].step.code === 'auto') {
+              const baseLbl = rec.steps[i].step.reloadAfterAttack
+                ? 'Full Auto + Refresh F5'
+                : rec.steps[i].step.mode === 'semi'
+                  ? 'Semi Auto'
+                  : 'Full Auto';
+              rec.steps[i].label = `${baseLbl} (sampai Turn ${rec.currentTurn})`;
+              break;
+            }
+          }
+          broadcastRecorderUpdate(rec.accountId);
+          return;
+        }
+
+        if (rec.lastHint.kind === 'attack') {
+          rec.lastHint = { kind: null, ts: 0 };
+        }
+        if (attackHintFresh && rec.fullAutoActive) {
+          rec.fullAutoActive = false;
+        }
         recordMacroStep(rec, { code: 'attack', waitForNetwork: 'normal_attack_result.json' }, 'Attack', turnNow);
         rec.currentTurn = turnNow + 1;
         broadcastRecorderUpdate(rec.accountId);
@@ -2255,10 +3059,62 @@ async function startMacroRecorder(accountId: string, port: number): Promise<{ ok
       }
 
       if (reqUrl.includes('temporary_item_result.json')) {
-        const itemId = String(postObj?.item_id || '');
-        const pType = itemId === '2' ? 'blue' : (itemId === '3' ? 'elixir' : 'green');
-        const label = pType === 'blue' ? 'Blue Potion' : (pType === 'elixir' ? 'Full Elixir' : 'Green Potion');
-        recordMacroStep(rec, { code: 'heal', potionType: pType }, `Heal (${label})`);
+        let queryItemId = '';
+        try {
+          queryItemId = new URL(reqUrl).searchParams.get('item_id') || '';
+        } catch {}
+        const itemId = String(
+          postObj?.item_id ??
+          postObj?.temporary_item_id ??
+          postObj?.use_item_id ??
+          postObj?.potion_id ??
+          queryItemId ??
+          ''
+        ).trim();
+        const hintFreshPotion = rec.lastHint.kind === 'potion' && (Date.now() - rec.lastHint.ts) < 15000;
+        const hintType = hintFreshPotion ? rec.lastHint.potionType : undefined;
+        const hintTarget = hintFreshPotion ? rec.lastHint.pendingTargetCharacter : undefined;
+        const rawCharNum = postObj?.character_num ?? postObj?.target_num ?? '';
+        const hasCharTarget =
+          (rawCharNum !== '' && rawCharNum !== undefined && rawCharNum !== null) ||
+          (typeof hintTarget === 'number' && hintTarget >= 1 && hintTarget <= 4);
+
+        let pType: 'green' | 'blue' | 'elixir';
+        if (itemId === '2') pType = 'blue';
+        else if (itemId === '3') pType = 'elixir';
+        else if (itemId === '1') pType = 'green';
+        else if (hintType) pType = hintType;
+        else if (hasCharTarget) pType = 'green';
+        else pType = 'blue';
+
+        let targetCharacter: number | undefined;
+        if (pType === 'green') {
+          if (typeof hintTarget === 'number' && hintTarget >= 1 && hintTarget <= 4) {
+            targetCharacter = hintTarget;
+          } else if (rawCharNum !== '' && Number.isFinite(Number(rawCharNum))) {
+            const n = Number(rawCharNum);
+            if (n >= 0 && n <= 3) targetCharacter = n + 1;
+            else if (n >= 1 && n <= 4) targetCharacter = n;
+          }
+        }
+
+        if (rec.lastHint.kind === 'potion') {
+          rec.lastHint = { kind: null, ts: 0 };
+        }
+        const label = pType === 'blue'
+          ? 'Blue Potion'
+          : (pType === 'elixir'
+            ? 'Full Elixir'
+            : (targetCharacter ? `Green Potion -> Char ${targetCharacter}` : 'Green Potion'));
+        recordMacroStep(
+          rec,
+          {
+            code: 'heal',
+            potionType: pType,
+            ...(targetCharacter ? { targetCharacter } : {}),
+          },
+          `Heal (${label})`
+        );
       }
     }
   };
@@ -2269,6 +3125,7 @@ async function startMacroRecorder(accountId: string, port: number): Promise<{ ok
   return { ok: true, recorder: getRecorderSnapshot(accountId) };
 }
 
+// Bagian ini mengatur manajemen sesi websocket CDP preview dan distribusi frame screencast ke browser.
 function closePreviewSession(port: number): void {
   const existing = previewSessions.get(port);
   if (!existing) return;
@@ -2587,6 +3444,7 @@ function resolveBunExecutable(): string {
   return 'bun';
 }
 
+// Bagian ini mengatur seluruh endpoint Fastify API REST, SSE real-time, serta loop scheduler kalender.
 async function startDashboardServer(): Promise<void> {
   const app = Fastify({ logger: false });
   await app.register(fastifyCors, { origin: '*' });
@@ -2694,6 +3552,295 @@ async function startDashboardServer(): Promise<void> {
     return { clock: getServerClockInfo() };
   });
 
+  function buildMaskedIntegrations() {
+    const env = readEnvFileValues();
+    const get = (k: string) => String(env[k] ?? process.env[k] ?? '').trim();
+    const webhook = get('DISCORD_WEBHOOK_URL');
+    const botToken = get('DISCORD_BOT_TOKEN');
+    const userId = get('DISCORD_USER_ID');
+    const presenceEnabled = get('DISCORD_PRESENCE_ENABLED') !== 'false';
+    const presenceMode = ['gbf', 'work', 'trade'].includes(get('DISCORD_PRESENCE_MODE')) ? get('DISCORD_PRESENCE_MODE') : 'gbf';
+
+    const tgToken = get('TELEGRAM_BOT_TOKEN');
+    const tgChatId = get('TELEGRAM_CHAT_ID');
+
+    const cmbPhone = get('CALLMEBOT_PHONE');
+    const cmbKey = get('CALLMEBOT_APIKEY');
+    const waUrgentOnly = get('WHATSAPP_URGENT_ONLY') !== 'false';
+    const waToken = get('WHATSAPP_ACCESS_TOKEN');
+    const waPhoneId = get('WHATSAPP_PHONE_NUMBER_ID');
+    const waRecipient = get('WHATSAPP_RECIPIENT_PHONE');
+    const waTemplate = get('WHATSAPP_TEMPLATE_NAME');
+
+    return {
+      discord: {
+        webhookConfigured: Boolean(webhook),
+        webhookMasked: maskSecret(webhook),
+        botTokenConfigured: Boolean(botToken),
+        botTokenMasked: maskSecret(botToken),
+        userId,
+        presenceEnabled,
+        presenceMode,
+      },
+      telegram: {
+        configured: Boolean(tgToken && tgChatId),
+        botTokenConfigured: Boolean(tgToken),
+        botTokenMasked: maskSecret(tgToken),
+        chatId: tgChatId,
+      },
+      whatsapp: {
+        callMeBotConfigured: Boolean(cmbPhone && cmbKey),
+        callMeBotPhone: cmbPhone,
+        callMeBotApiKeyConfigured: Boolean(cmbKey),
+        callMeBotApiKeyMasked: maskSecret(cmbKey),
+        urgentOnly: waUrgentOnly,
+        metaConfigured: Boolean(waToken && waPhoneId && waRecipient),
+        metaTokenConfigured: Boolean(waToken),
+        metaTokenMasked: maskSecret(waToken),
+        metaPhoneNumberId: waPhoneId,
+        metaRecipientPhone: waRecipient,
+        metaTemplateName: waTemplate,
+      },
+    };
+  }
+
+  app.get('/api/integrations', async () => {
+    return { integrations: buildMaskedIntegrations() };
+  });
+
+  app.post('/api/integrations', async (req: FastifyRequest) => {
+    const body = (req.body as any) || {};
+    const updates: Record<string, string> = {};
+
+    const setIfProvided = (envKey: string, val: unknown, allowEmpty = false) => {
+      if (typeof val === 'string') {
+        const cleaned = val.trim();
+        if (cleaned || allowEmpty) {
+          updates[envKey] = cleaned;
+        }
+      }
+    };
+
+    // Secrets: only overwrite when user supplies a non-empty value (or explicit clear)
+    setIfProvided('DISCORD_WEBHOOK_URL', body.discordWebhookUrl, Boolean(body.clearDiscordWebhook));
+    setIfProvided('DISCORD_BOT_TOKEN', body.discordBotToken, Boolean(body.clearDiscordBotToken));
+    setIfProvided('DISCORD_USER_ID', body.discordUserId, true);
+    if (typeof body.discordPresenceEnabled === 'boolean') {
+      updates.DISCORD_PRESENCE_ENABLED = String(body.discordPresenceEnabled);
+    }
+    if (typeof body.discordPresenceMode === 'string' && ['gbf', 'work', 'trade'].includes(body.discordPresenceMode)) {
+      updates.DISCORD_PRESENCE_MODE = body.discordPresenceMode;
+    }
+
+    setIfProvided('TELEGRAM_BOT_TOKEN', body.telegramBotToken, Boolean(body.clearTelegramToken));
+    setIfProvided('TELEGRAM_CHAT_ID', body.telegramChatId, true);
+
+    setIfProvided('CALLMEBOT_PHONE', body.callMeBotPhone, true);
+    setIfProvided('CALLMEBOT_APIKEY', body.callMeBotApiKey, Boolean(body.clearCallMeBotKey));
+    if (typeof body.whatsappUrgentOnly === 'boolean') {
+      updates.WHATSAPP_URGENT_ONLY = String(body.whatsappUrgentOnly);
+    }
+
+    setIfProvided('WHATSAPP_ACCESS_TOKEN', body.waAccessToken, Boolean(body.clearWaToken));
+    setIfProvided('WHATSAPP_PHONE_NUMBER_ID', body.waPhoneNumberId, true);
+    setIfProvided('WHATSAPP_RECIPIENT_PHONE', body.waRecipientPhone, true);
+    setIfProvided('WHATSAPP_TEMPLATE_NAME', body.waTemplateName, true);
+
+    if (Object.keys(updates).length > 0) {
+      upsertEnvValues(updates);
+      appendLog('all', 'system', `[Dashboard] Konfigurasi integrasi notifikasi (.env) diperbarui (${Object.keys(updates).length} field).`);
+    }
+
+    return { success: true, integrations: buildMaskedIntegrations() };
+  });
+
+  app.post('/api/integrations/test', async (req: FastifyRequest, reply: FastifyReply) => {
+    const body = (req.body as any) || {};
+    const channel = String(body.channel || '').trim();
+    const env = readEnvFileValues();
+    const pick = (bodyVal: unknown, envKey: string) => {
+      const s = typeof bodyVal === 'string' ? bodyVal.trim() : '';
+      return s || String(env[envKey] ?? process.env[envKey] ?? '').trim();
+    };
+    const testMsg = `[GBF Control Panel] Tes koneksi notifikasi berhasil (${new Date().toLocaleTimeString('id-ID', { hour12: false })}).`;
+
+    try {
+      if (channel === 'discord_webhook') {
+        const url = pick(body.discordWebhookUrl, 'DISCORD_WEBHOOK_URL');
+        if (!url) { reply.code(400); return { error: 'Masukkan Discord Webhook URL terlebih dahulu.' }; }
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: testMsg }),
+        });
+        if (!res.ok) { reply.code(400); return { error: `Discord Webhook error HTTP ${res.status}` }; }
+        return { ok: true, message: 'Pesan tes terkirim ke Discord Webhook!' };
+      }
+
+      if (channel === 'discord_dm') {
+        const token = pick(body.discordBotToken, 'DISCORD_BOT_TOKEN');
+        const userId = pick(body.discordUserId, 'DISCORD_USER_ID');
+        if (!token || !userId) { reply.code(400); return { error: 'Masukkan Discord Bot Token dan User ID terlebih dahulu.' }; }
+        const dmRes = await fetch('https://discord.com/api/v10/users/@me/channels', {
+          method: 'POST',
+          headers: { Authorization: `Bot ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ recipient_id: userId }),
+        });
+        const dmJson = (await dmRes.json().catch(() => null)) as any;
+        if (!dmRes.ok || !dmJson?.id) {
+          reply.code(400);
+          return { error: `Gagal membuka DM Discord (HTTP ${dmRes.status}): ${dmJson?.message || 'periksa Bot Token / User ID'}` };
+        }
+        const msgRes = await fetch(`https://discord.com/api/v10/channels/${dmJson.id}/messages`, {
+          method: 'POST',
+          headers: { Authorization: `Bot ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: testMsg }),
+        });
+        if (!msgRes.ok) { reply.code(400); return { error: `Gagal mengirim DM Discord (HTTP ${msgRes.status})` }; }
+        return { ok: true, message: 'Pesan tes terkirim ke Discord DM kamu!' };
+      }
+
+      if (channel === 'telegram') {
+        const token = pick(body.telegramBotToken, 'TELEGRAM_BOT_TOKEN');
+        const chatId = pick(body.telegramChatId, 'TELEGRAM_CHAT_ID');
+        if (!token || !chatId) { reply.code(400); return { error: 'Masukkan Telegram Bot Token dan Chat ID terlebih dahulu.' }; }
+        const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: chatId, text: testMsg }),
+        });
+        const data = (await res.json().catch(() => null)) as any;
+        if (!res.ok || !data?.ok) {
+          reply.code(400);
+          return { error: `Telegram API error: ${data?.description || `HTTP ${res.status}`}` };
+        }
+        return { ok: true, message: 'Pesan tes terkirim ke Telegram!' };
+      }
+
+      if (channel === 'callmebot') {
+        const phone = pick(body.callMeBotPhone, 'CALLMEBOT_PHONE').replace(/[^0-9]/g, '');
+        const apikey = pick(body.callMeBotApiKey, 'CALLMEBOT_APIKEY');
+        if (!phone || !apikey) { reply.code(400); return { error: 'Masukkan nomor CallMeBot dan API Key terlebih dahulu.' }; }
+        const url = `https://api.callmebot.com/whatsapp.php?phone=${encodeURIComponent(phone)}&text=${encodeURIComponent(testMsg)}&apikey=${encodeURIComponent(apikey)}`;
+        const res = await fetch(url);
+        if (!res.ok) { reply.code(400); return { error: `CallMeBot error HTTP ${res.status}` }; }
+        return { ok: true, message: 'Pesan tes dikirim via CallMeBot WhatsApp!' };
+      }
+
+      if (channel === 'whatsapp_meta') {
+        const token = pick(body.waAccessToken, 'WHATSAPP_ACCESS_TOKEN');
+        const phoneId = pick(body.waPhoneNumberId, 'WHATSAPP_PHONE_NUMBER_ID');
+        const to = pick(body.waRecipientPhone, 'WHATSAPP_RECIPIENT_PHONE').replace(/[^0-9]/g, '');
+        if (!token || !phoneId || !to) { reply.code(400); return { error: 'Lengkapi Access Token, Phone Number ID, dan Recipient Phone.' }; }
+        const res = await fetch(`https://graph.facebook.com/v21.0/${phoneId}/messages`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'text', text: { body: testMsg } }),
+        });
+        const data = (await res.json().catch(() => null)) as any;
+        if (!res.ok) {
+          reply.code(400);
+          return { error: `Meta WhatsApp API error: ${data?.error?.message || `HTTP ${res.status}`}` };
+        }
+        return { ok: true, message: 'Pesan tes terkirim via WhatsApp Meta Cloud API!' };
+      }
+
+      reply.code(400);
+      return { error: 'Channel tes tidak dikenal.' };
+    } catch (err: any) {
+      reply.code(500);
+      return { error: `Gagal mengirim tes: ${err.message}` };
+    }
+  });
+
+  app.get('/api/updates/check', async (req: FastifyRequest) => {
+    const force = String((req.query as any)?.force || '') === '1';
+    return await checkGithubUpdates(force);
+  });
+
+  app.post('/api/updates/pull', async (_req: FastifyRequest, reply: FastifyReply) => {
+    if (activeProcs.size > 0) {
+      reply.code(409);
+      return { error: 'Hentikan semua bot yang sedang berjalan sebelum melakukan update.' };
+    }
+    const dirty = runGitCommand('status --porcelain');
+    if (dirty) {
+      reply.code(409);
+      return { error: 'Ada perubahan file lokal yang belum di-commit. Commit atau stash dulu sebelum auto-update.' };
+    }
+    const branch = runGitCommand('branch --show-current') || 'custom-dashboard';
+    try {
+      const output = execSync(`git pull --ff-only origin ${branch}`, {
+        cwd: ROOT_DIR,
+        encoding: 'utf-8',
+        timeout: 25000,
+      }).trim();
+      updateCheckCache = null;
+      const update = await checkGithubUpdates(true);
+      appendLog('all', 'system', `[Dashboard] Update berhasil ditarik dari origin/${branch}. Silakan restart Start-GBF-UI.bat.`);
+      return { success: true, output, needsRestart: true, update };
+    } catch (err: any) {
+      reply.code(500);
+      return { error: `git pull gagal: ${err.message}` };
+    }
+  });
+
+  app.get('/api/accounts', async () => {
+    const rawList = loadRawAccountsConfig();
+    const resolvedList = AccountRegistry.loadAccounts();
+    const allStats = getAllStatsRecord();
+
+    const accounts = await Promise.all(
+      resolvedList.map(async acc => {
+        const rawAcc = rawList.find(r => String(r?.id || '').toLowerCase() === acc.id.toLowerCase()) || {};
+        const cookieFile = path.join(ROOT_DIR, 'data', `${acc.id}-cookies.json`);
+        let cookieCount = 0;
+        let cookieUpdatedAt: number | null = null;
+        if (fs.existsSync(cookieFile)) {
+          try {
+            const stat = fs.statSync(cookieFile);
+            cookieUpdatedAt = stat.mtimeMs;
+            const parsed = JSON.parse(fs.readFileSync(cookieFile, 'utf-8'));
+            cookieCount = Array.isArray(parsed) ? parsed.length : 0;
+          } catch {}
+        }
+        const cdpOnline = await probePortOpen(acc.cdpPort, 180);
+        const st = getOrCreateJobState(acc.id);
+        const stats = allStats[acc.id] || createEmptyAccountStats();
+        const rawEmail = String(rawAcc?.credentials?.email || '').trim();
+        const rawPass = String(rawAcc?.credentials?.password || '').trim();
+        const hasCredentials = !isPlaceholderCred(rawEmail) && !isPlaceholderCred(rawPass);
+
+        return {
+          id: acc.id,
+          name: acc.name,
+          enabled: acc.enabled,
+          service: acc.service,
+          cdpPort: acc.cdpPort,
+          profileDir: String(rawAcc.profileDir || acc.profileDir),
+          proxy: acc.proxy || null,
+          cookieCount,
+          cookieUpdatedAt,
+          cdpOnline,
+          hasCredentials,
+          emailMasked: !isPlaceholderCred(rawEmail) ? rawEmail : '',
+          job: st,
+          stats: {
+            totalRuns: stats.totalRuns,
+            totalActiveMs: stats.totalActiveMs,
+            totalCaptchas: stats.totalCaptchas,
+            lastRunAt: stats.lastRunAt,
+          },
+        };
+      })
+    );
+
+    return {
+      accounts,
+      defaults: computeNextAccountDefaults(rawList),
+    };
+  });
+
   app.get('/api/analytics', async (req: FastifyRequest) => {
     const queryAccountId = String((req.query as any)?.accountId || '').trim();
     const snap = buildAnalyticsSnapshot();
@@ -2704,6 +3851,248 @@ async function startDashboardServer(): Promise<void> {
       selectedAccountId,
       account: snap.byAccount[selectedAccountId] || null,
     };
+  });
+
+  app.get('/api/boss-intel', async () => {
+    return {
+      bosses: BossIntelService.listProfiles(),
+      updatedAt: Date.now(),
+    };
+  });
+
+  app.delete('/api/boss-intel/:bossKey', async (req: FastifyRequest) => {
+    const rawKey = decodeURIComponent(String((req.params as any)?.bossKey || '').trim());
+    const deleted = rawKey ? BossIntelService.deleteProfile(rawKey) : false;
+    return {
+      success: deleted,
+      bosses: BossIntelService.listProfiles(),
+    };
+  });
+
+  app.get('/api/status-catalog', async (req: FastifyRequest) => {
+    const q = (req.query as any) || {};
+    const filter = ['all', 'unknown', 'known'].includes(String(q.filter)) ? q.filter : 'all';
+    const kind = ['all', 'buff', 'debuff'].includes(String(q.kind)) ? q.kind : 'all';
+    const search = typeof q.q === 'string' ? q.q : '';
+    return {
+      ...StatusCatalogService.listEntries({ filter, kind, search }),
+      updatedAt: Date.now(),
+    };
+  });
+
+  app.post('/api/status-catalog/scan-live', async (req: FastifyRequest, reply: FastifyReply) => {
+    const body = (req.body as any) || {};
+    const accountId = String(body.accountId || 'acc1').trim();
+    const account = AccountRegistry.getAccountById(accountId) || AccountRegistry.loadAccounts()[0];
+    if (!account) {
+      reply.code(400);
+      return { error: 'Akun tidak ditemukan.' };
+    }
+    const target = await resolveCdpTarget(account.cdpPort);
+    if (!target) {
+      reply.code(404);
+      return { error: `Chrome akun ${account.name} (port ${account.cdpPort}) tidak sedang aktif.` };
+    }
+    try {
+      const evalRes = await sendCdpPreviewCommand(
+        account.cdpPort,
+        target,
+        'Runtime.evaluate',
+        {
+          expression: `(() => {
+            const st = window.stage;
+            const gStatus = st && st.gGameStatus;
+            const pJsn = st && st.pJsnData;
+            if (!gStatus && !pJsn) return null;
+            return {
+              boss: (gStatus && gStatus.boss) || (pJsn && pJsn.boss) || null,
+              player: (gStatus && gStatus.player) || (pJsn && pJsn.player) || null,
+              ability: (pJsn && pJsn.ability) || null,
+            };
+          })()`,
+          returnByValue: true,
+        },
+        3000
+      );
+      const snapPayload = evalRes?.result?.value || null;
+      if (!snapPayload) {
+        return {
+          success: true,
+          newlyDiscovered: [],
+          message: 'Tidak ada battle aktif yang terbuka di Chrome akun ini.',
+          ...StatusCatalogService.listEntries(),
+        };
+      }
+      const res = StatusCatalogService.observeBattlePayload(snapPayload, `Live Scan (${account.name})`);
+      return {
+        success: true,
+        newlyDiscovered: res.newlyDiscovered,
+        ...StatusCatalogService.listEntries(),
+      };
+    } catch (err: any) {
+      reply.code(500);
+      return { error: `Gagal scan battle live: ${err.message}` };
+    }
+  });
+
+  app.post('/api/status-catalog/sync-wiki', async (req: FastifyRequest, reply: FastifyReply) => {
+    try {
+      const body = (req.body as any) || {};
+      const overwriteNames = body.overwriteNames === true;
+      const index = await GbfWikiStatusService.syncFromWiki();
+      const enriched = StatusCatalogService.enrichFromWikiIndex(index, undefined, { overwriteNames });
+      return {
+        success: true,
+        wikiTotalParsed: index.totalParsed,
+        wikiExactCount: Object.keys(index.exact).length,
+        enrichedCount: enriched.enrichedCount,
+        ...StatusCatalogService.listEntries(),
+      };
+    } catch (err: any) {
+      reply.code(500);
+      return { error: `Gagal sinkronisasi GBF Wiki: ${err.message}` };
+    }
+  });
+
+  app.get('/api/status-catalog/icon/:statusId', async (req: FastifyRequest, reply: FastifyReply) => {
+    const rawId = decodeURIComponent(String((req.params as any)?.statusId || '').trim());
+    const norm = normalizeStatusId(rawId);
+    if (!norm) {
+      reply.code(400);
+      return { error: 'Status ID tidak valid.' };
+    }
+
+    const cached = await StatusCatalogService.ensureStatusIconCached(norm.fullStatus);
+    if (cached && cached.buffer.length > 0) {
+      reply.header('Content-Type', 'image/png');
+      reply.header('Cache-Control', 'public, max-age=86400');
+      return reply.send(cached.buffer);
+    }
+
+    reply.code(404);
+    return { error: 'Icon status tidak ditemukan di CDN GBF.' };
+  });
+
+  app.post('/api/status-catalog/:baseId', async (req: FastifyRequest, reply: FastifyReply) => {
+    const rawId = decodeURIComponent(String((req.params as any)?.baseId || '').trim());
+    const norm = normalizeStatusId(rawId);
+    if (!norm) {
+      reply.code(400);
+      return { error: 'Status ID harus berupa angka GBF yang valid.' };
+    }
+    const body = (req.body as any) || {};
+    const entry = StatusCatalogService.annotateStatus(norm.baseId, {
+      name: typeof body.name === 'string' ? body.name : undefined,
+      description: typeof body.description === 'string' ? body.description : undefined,
+      effectTag: typeof body.effectTag === 'string' ? body.effectTag : undefined,
+      kind: body.kind === 'debuff' || body.kind === 'buff' ? body.kind : undefined,
+    });
+    return {
+      success: Boolean(entry),
+      entry,
+      ...StatusCatalogService.listEntries(),
+    };
+  });
+
+  app.delete('/api/status-catalog/:baseId', async (req: FastifyRequest) => {
+    const rawId = decodeURIComponent(String((req.params as any)?.baseId || '').trim());
+    const deleted = StatusCatalogService.deleteEntry(rawId);
+    return {
+      success: deleted,
+      ...StatusCatalogService.listEntries(),
+    };
+  });
+
+  app.get('/api/sticker-catalog', async (req: FastifyRequest) => {
+    const q = (req.query as any) || {};
+    const sort = String(q.sort) === 'id' ? 'id' : 'priority';
+    const search = typeof q.q === 'string' ? q.q : '';
+    const voiceOnly = String(q.voiceOnly || '') === '1';
+    return RaidStickerCatalogService.listStickers({ sort, search, voiceOnly });
+  });
+
+  app.post('/api/sticker-catalog/sync', async (req: FastifyRequest, reply: FastifyReply) => {
+    const body = (req.body as any) || {};
+    const requestedId = String(body.accountId || '').trim();
+    const accounts = AccountRegistry.loadAccounts();
+    const candidates = [
+      ...(requestedId ? accounts.filter(a => a.id === requestedId) : []),
+      ...accounts.filter(a => a.id !== requestedId),
+    ];
+
+    let activeAcc = null as (typeof accounts)[number] | null;
+    let activeTarget = null as Awaited<ReturnType<typeof resolveCdpTarget>> | null;
+    for (const acc of candidates) {
+      const t = await resolveCdpTarget(acc.cdpPort);
+      if (t) {
+        activeAcc = acc;
+        activeTarget = t;
+        break;
+      }
+    }
+
+    if (!activeAcc || !activeTarget) {
+      reply.code(404);
+      return {
+        error: 'Tidak ada tab Chrome GBF yang aktif. Klik "Buka GBF (Windowed)" atau "Buka GBF (Headless)" dulu sebelum ekstrak sticker.',
+      };
+    }
+
+    try {
+      const evalRes = await sendCdpPreviewCommand(
+        activeAcc.cdpPort,
+        activeTarget,
+        'Runtime.evaluate',
+        {
+          expression: `(async () => {
+            const t = Date.now();
+            const uid = (window.Game && window.Game.userId) || '';
+            const res = await fetch('/rest/multiraid/stamp_list?_=' + t + '&t=' + t + (uid ? '&uid=' + uid : ''), {
+              credentials: 'include',
+            });
+            if (!res.ok) return { error: 'HTTP ' + res.status };
+            return await res.json();
+          })()`,
+          awaitPromise: true,
+          returnByValue: true,
+        },
+        8000
+      );
+      const stampJson = evalRes?.result?.value;
+      if (!stampJson || stampJson.error || !stampJson.stamp) {
+        reply.code(502);
+        return { error: `Gagal mengambil daftar sticker dari GBF (${stampJson?.error || 'pastikan sudah login GBF'}).` };
+      }
+      const merged = RaidStickerCatalogService.mergeStampList(stampJson);
+      const listRes = RaidStickerCatalogService.listStickers({ sort: 'priority' });
+      void RaidStickerCatalogService.prefetchStickerImages(listRes.entries);
+      return {
+        success: true,
+        accountId: activeAcc.id,
+        accountName: activeAcc.name,
+        added: merged.added,
+        ...listRes,
+      };
+    } catch (err: any) {
+      reply.code(500);
+      return { error: `Gagal ekstrak sticker dari Chrome: ${err.message}` };
+    }
+  });
+
+  app.get('/api/sticker-catalog/image/:imageName', async (req: FastifyRequest, reply: FastifyReply) => {
+    const rawName = decodeURIComponent(String((req.params as any)?.imageName || '').trim());
+    if (!/^\d+$/.test(rawName) && !sanitizeStickerImageName(rawName)) {
+      reply.code(400);
+      return { error: 'Nama gambar sticker tidak valid.' };
+    }
+    const cached = await RaidStickerCatalogService.ensureStickerImageCached(rawName);
+    if (cached && cached.buffer.length > 0) {
+      reply.header('Content-Type', 'image/png');
+      reply.header('Cache-Control', 'public, max-age=86400');
+      return reply.send(cached.buffer);
+    }
+    reply.code(404);
+    return { error: 'Gambar sticker tidak ditemukan di CDN GBF.' };
   });
 
   app.get('/api/templates', async () => {
@@ -2803,6 +4192,16 @@ async function startDashboardServer(): Promise<void> {
       return { error: 'TICKER_FPS harus di antara 15 dan 120.' };
     }
 
+    const stickerSlot = Math.round(Number(body.RAID_STICKER_SLOT ?? current.RAID_STICKER_SLOT ?? 1));
+    if (!Number.isFinite(stickerSlot) || stickerSlot < 1 || stickerSlot > 30) {
+      reply.code(400);
+      return { error: 'RAID_STICKER_SLOT harus di antara 1 dan 30.' };
+    }
+
+    const stickerId = typeof body.RAID_STICKER_ID === 'string'
+      ? body.RAID_STICKER_ID.trim().slice(0, 64)
+      : (current.RAID_STICKER_ID || '');
+
     const next: EditableSettings = {
       SPEED_PROFILE: speedProfile,
       EXECUTION_MODE: executionMode,
@@ -2811,13 +4210,16 @@ async function startDashboardServer(): Promise<void> {
       TICKER_FPS: fps,
       ANIMATION_UNLOCK_LOCKS: Boolean(body.ANIMATION_UNLOCK_LOCKS ?? current.ANIMATION_UNLOCK_LOCKS),
       AUTO_MUTE_GAME: Boolean(body.AUTO_MUTE_GAME ?? current.AUTO_MUTE_GAME),
+      AUTO_RAID_STICKER: Boolean(body.AUTO_RAID_STICKER ?? current.AUTO_RAID_STICKER),
+      RAID_STICKER_SLOT: stickerSlot,
+      RAID_STICKER_ID: stickerId,
     };
 
     saveSettingsForAccount(account.id, next);
     appendLog(
       account.id,
       'system',
-      `[Dashboard] [${account.id}] Pengaturan disimpan: speed=${next.SPEED_PROFILE}, mode=${next.EXECUTION_MODE}, speedup=${next.ANIMATION_SPEEDUP_ENABLED ? `ON (${next.ANIMATION_SPEEDUP_SCALE}x, ${next.TICKER_FPS}fps)` : 'OFF (Normal)'}, hematCPU=${next.AUTO_MUTE_GAME ? 'ON' : 'OFF'}`
+      `[Dashboard] [${account.id}] Pengaturan disimpan: speed=${next.SPEED_PROFILE}, mode=${next.EXECUTION_MODE}, speedup=${next.ANIMATION_SPEEDUP_ENABLED ? `ON (${next.ANIMATION_SPEEDUP_SCALE}x, ${next.TICKER_FPS}fps)` : 'OFF (Normal)'}, hematCPU=${next.AUTO_MUTE_GAME ? 'ON' : 'OFF'}, sticker=${next.AUTO_RAID_STICKER ? `ON (slot=${next.RAID_STICKER_SLOT}${next.RAID_STICKER_ID ? `, id=${next.RAID_STICKER_ID}` : ''})` : 'OFF'}`
     );
 
     return {
@@ -2943,6 +4345,9 @@ async function startDashboardServer(): Promise<void> {
       TICKER_FPS: String(currentSettings.TICKER_FPS),
       ANIMATION_UNLOCK_LOCKS: String(currentSettings.ANIMATION_UNLOCK_LOCKS),
       AUTO_MUTE_GAME: String(cpuDiet),
+      AUTO_RAID_STICKER: String(currentSettings.AUTO_RAID_STICKER),
+      RAID_STICKER_SLOT: String(currentSettings.RAID_STICKER_SLOT),
+      RAID_STICKER_ID: String(currentSettings.RAID_STICKER_ID || ''),
       HEADLESS: windowed ? 'false' : 'true',
       GBF_STOP_AT_MS: stopAt ? String(stopAt) : '',
       GBF_STOP_SIGNAL_FILE: stopSignalPath,
@@ -3080,6 +4485,340 @@ async function startDashboardServer(): Promise<void> {
 
     return { ok: true, job: st };
   }
+
+  function launchAccountLoginProcess(params: {
+    accountId: string;
+    mode: 'auto' | 'manual' | 'midship';
+    email?: string;
+    password?: string;
+    midship?: string;
+    windowed: boolean;
+  }): { ok: true; job: ActiveJobState } | { ok: false; status: number; error: string } {
+    const account = AccountRegistry.getAccountById(params.accountId);
+    if (!account) {
+      return { ok: false, status: 404, error: `Akun "${params.accountId}" tidak ditemukan.` };
+    }
+    const st = getOrCreateJobState(account.id);
+    if (st.running && activeProcs.has(account.id)) {
+      return {
+        ok: false,
+        status: 409,
+        error: `Akun ${account.name} (${account.id}) sedang menjalankan proses lain. Hentikan dulu sebelum login.`,
+      };
+    }
+
+    const args = ['src/cli/setup-account.ts', account.id, params.windowed ? '--windowed' : '--headless'];
+    if (params.mode === 'manual') {
+      args.push('--manual');
+    } else if (params.mode === 'midship') {
+      const token = String(params.midship || '').trim();
+      if (!token) {
+        return { ok: false, status: 400, error: 'Nilai cookie midship tidak boleh kosong.' };
+      }
+      args.push('--midship', token);
+    }
+
+    const childEnv: NodeJS.ProcessEnv = { ...process.env };
+    if (params.mode === 'auto' && params.email && params.password) {
+      childEnv.GBF_LOGIN_EMAIL = params.email.trim();
+      childEnv.GBF_LOGIN_PASSWORD = params.password;
+    }
+
+    const bunBin = resolveBunExecutable();
+    const proc = spawn(bunBin, args, {
+      cwd: ROOT_DIR,
+      env: childEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    clearDurationTimer(account.id);
+    activeProcs.set(account.id, proc);
+    st.running = true;
+    st.kind = 'setup';
+    st.accountId = account.id;
+    st.templateId = `login:${params.mode}`;
+    st.runs = 1;
+    st.durationMinutes = null;
+    st.stopAt = null;
+    st.finishingAfterRun = false;
+    st.windowed = params.windowed;
+    st.pid = proc.pid || null;
+    st.startedAt = Date.now();
+    st.finishedAt = null;
+    st.exitCode = null;
+    st.currentRun = 1;
+    st.completedRuns = 0;
+    st.lastEnemyLine = null;
+    st.lastHonors = null;
+    st.captchaDetected = false;
+
+    broadcastEvent('state', { accountId: account.id, job: st, jobs: getAllJobsRecord() });
+    appendLog(
+      account.id,
+      'system',
+      `[Dashboard] [${account.id}] Memulai proses login akun (${params.mode.toUpperCase()}, ${params.windowed ? 'Windowed' : 'Headless'})...`
+    );
+
+    const wireStream = (stream: NodeJS.ReadableStream | null, label: 'stdout' | 'stderr') => {
+      if (!stream) return;
+      let pending = '';
+      stream.on('data', chunk => {
+        pending += chunk.toString('utf-8');
+        const parts = pending.split('\n');
+        pending = parts.pop() || '';
+        for (const line of parts) {
+          appendLog(account.id, label, line.replace(/\r$/, ''));
+        }
+      });
+      stream.on('end', () => {
+        if (pending.trim()) appendLog(account.id, label, pending.replace(/\r$/, ''));
+      });
+    };
+    wireStream(proc.stdout, 'stdout');
+    wireStream(proc.stderr, 'stderr');
+
+    proc.on('close', code => {
+      if (activeProcs.get(account.id) === proc) activeProcs.delete(account.id);
+      st.running = false;
+      st.pid = null;
+      st.finishedAt = Date.now();
+      st.exitCode = code;
+      if (code === 0) st.completedRuns = 1;
+      appendLog(
+        account.id,
+        code === 0 ? 'system' : 'stderr',
+        code === 0
+          ? `[Dashboard] [${account.id}] Login & verifikasi akun berhasil!`
+          : `[Dashboard] [${account.id}] Proses login selesai dengan exit code ${code ?? 'terminated'}.`
+      );
+      broadcastEvent('state', { accountId: account.id, job: st, jobs: getAllJobsRecord() });
+    });
+
+    proc.on('error', err => {
+      if (activeProcs.get(account.id) === proc) activeProcs.delete(account.id);
+      st.running = false;
+      st.pid = null;
+      st.finishedAt = Date.now();
+      st.exitCode = -1;
+      appendLog(account.id, 'stderr', `[Dashboard] [${account.id}] Gagal menjalankan login: ${err.message}`);
+      broadcastEvent('state', { accountId: account.id, job: st, jobs: getAllJobsRecord() });
+    });
+
+    return { ok: true, job: st };
+  }
+
+  app.post('/api/accounts', async (req: FastifyRequest, reply: FastifyReply) => {
+    const body = (req.body as any) || {};
+    const id = sanitizeAccountId(String(body.id || ''));
+    if (!id) {
+      reply.code(400);
+      return { error: 'ID akun hanya boleh berisi huruf kecil, angka, tanda hubung (-), atau garis bawah (_).' };
+    }
+
+    const rawList = loadRawAccountsConfig();
+    if (rawList.some(a => String(a?.id || '').toLowerCase() === id)) {
+      reply.code(409);
+      return { error: `Akun dengan ID "${id}" sudah terdaftar.` };
+    }
+
+    const cdpPort = Math.round(Number(body.cdpPort || 0));
+    if (!Number.isInteger(cdpPort) || cdpPort < 1024 || cdpPort > 65535) {
+      reply.code(400);
+      return { error: 'Port CDP harus angka antara 1024 dan 65535.' };
+    }
+    if (rawList.some(a => Number(a?.cdpPort) === cdpPort)) {
+      reply.code(409);
+      return { error: `Port CDP ${cdpPort} sudah dipakai akun lain.` };
+    }
+
+    const service = ['mobage', 'dmm', 'gree', 'manual'].includes(String(body.service || '').toLowerCase())
+      ? String(body.service).toLowerCase()
+      : 'mobage';
+    const name = String(body.name || '').trim() || id;
+    const enabled = typeof body.enabled === 'boolean' ? body.enabled : true;
+    const proxy = String(body.proxy || '').trim() || null;
+    const saveCreds = Boolean(body.saveCredentials);
+    const email = String(body.email || '').trim();
+    const password = String(body.password || '');
+
+    const newEntry = {
+      id,
+      name,
+      enabled,
+      service,
+      cdpPort,
+      profileDir: `~/.gbf-profiles/${id}`,
+      credentials: {
+        email: saveCreds && email ? email : '',
+        password: saveCreds && password ? password : '',
+      },
+      proxy,
+    };
+
+    rawList.push(newEntry);
+    saveRawAccountsConfig(rawList);
+    appendLog(id, 'system', `[Dashboard] [${id}] Akun baru "${name}" (${service.toUpperCase()}, port ${cdpPort}) ditambahkan.`);
+    broadcastEvent('state', { accountId: id, job: getOrCreateJobState(id), jobs: getAllJobsRecord() });
+
+    const loginMode = String(body.loginMode || 'none').toLowerCase();
+    let loginResult: { ok: boolean; job?: ActiveJobState; error?: string } | null = null;
+    if (loginMode === 'auto' || loginMode === 'manual' || loginMode === 'midship') {
+      const res = launchAccountLoginProcess({
+        accountId: id,
+        mode: loginMode,
+        email,
+        password,
+        midship: body.midship,
+        windowed: typeof body.windowed === 'boolean' ? body.windowed : true,
+      });
+      if (!res.ok) {
+        loginResult = { ok: false, error: res.error };
+      } else {
+        loginResult = { ok: true, job: res.job };
+      }
+    }
+
+    const { credentials: _creds, ...safeAccount } = newEntry;
+    return {
+      success: true,
+      account: {
+        ...safeAccount,
+        hasCredentials: Boolean(newEntry.credentials.email && newEntry.credentials.password),
+      },
+      loginStarted: Boolean(loginResult?.ok),
+      loginError: loginResult && !loginResult.ok ? loginResult.error : null,
+      job: loginResult?.job || null,
+    };
+  });
+
+  app.patch('/api/accounts/:id', async (req: FastifyRequest, reply: FastifyReply) => {
+    const id = sanitizeAccountId(String((req.params as any)?.id || ''));
+    if (!id) {
+      reply.code(400);
+      return { error: 'ID akun tidak valid.' };
+    }
+
+    const st = getOrCreateJobState(id);
+    if (st.running && activeProcs.has(id)) {
+      reply.code(409);
+      return { error: `Akun "${id}" sedang berjalan. Hentikan proses terlebih dahulu.` };
+    }
+
+    const rawList = loadRawAccountsConfig();
+    const target = rawList.find(a => String(a?.id || '').toLowerCase() === id);
+    if (!target) {
+      reply.code(404);
+      return { error: `Akun "${id}" tidak ditemukan.` };
+    }
+
+    const body = (req.body as any) || {};
+    if (typeof body.name === 'string' && body.name.trim()) {
+      target.name = body.name.trim();
+    }
+    if (typeof body.enabled === 'boolean') {
+      target.enabled = body.enabled;
+    }
+    if (typeof body.service === 'string' && ['mobage', 'dmm', 'gree', 'manual'].includes(body.service.toLowerCase())) {
+      target.service = body.service.toLowerCase();
+    }
+    if (body.cdpPort !== undefined) {
+      const nextPort = Math.round(Number(body.cdpPort));
+      if (!Number.isInteger(nextPort) || nextPort < 1024 || nextPort > 65535) {
+        reply.code(400);
+        return { error: 'Port CDP harus antara 1024 dan 65535.' };
+      }
+      if (rawList.some(a => String(a?.id || '').toLowerCase() !== id && Number(a?.cdpPort) === nextPort)) {
+        reply.code(409);
+        return { error: `Port CDP ${nextPort} sudah dipakai akun lain.` };
+      }
+      target.cdpPort = nextPort;
+    }
+    if (body.proxy !== undefined) {
+      target.proxy = String(body.proxy || '').trim() || null;
+    }
+    if (body.clearCredentials === true) {
+      target.credentials = { email: '', password: '' };
+    } else if (body.saveCredentials === true) {
+      const em = String(body.email || '').trim();
+      const pw = String(body.password || '');
+      if (em) target.credentials = { ...(target.credentials || {}), email: em };
+      if (pw) target.credentials = { ...(target.credentials || {}), password: pw };
+    }
+
+    saveRawAccountsConfig(rawList);
+    broadcastEvent('state', { accountId: id, job: st, jobs: getAllJobsRecord() });
+    return { success: true, id };
+  });
+
+  app.delete('/api/accounts/:id', async (req: FastifyRequest, reply: FastifyReply) => {
+    const id = sanitizeAccountId(String((req.params as any)?.id || ''));
+    if (!id) {
+      reply.code(400);
+      return { error: 'ID akun tidak valid.' };
+    }
+    const st = getOrCreateJobState(id);
+    if (st.running && activeProcs.has(id)) {
+      reply.code(409);
+      return { error: `Akun "${id}" sedang berjalan. Hentikan dulu sebelum menghapus.` };
+    }
+    const rawList = loadRawAccountsConfig();
+    if (rawList.length <= 1) {
+      reply.code(400);
+      return { error: 'Minimal harus ada 1 akun di accounts.config.json.' };
+    }
+    const idx = rawList.findIndex(a => String(a?.id || '').toLowerCase() === id);
+    if (idx === -1) {
+      reply.code(404);
+      return { error: `Akun "${id}" tidak ditemukan.` };
+    }
+    rawList.splice(idx, 1);
+    saveRawAccountsConfig(rawList);
+
+    const body = (req.body as any) || {};
+    if (body.deleteCookies === true) {
+      const cookieFile = path.join(ROOT_DIR, 'data', `${id}-cookies.json`);
+      try { if (fs.existsSync(cookieFile)) fs.unlinkSync(cookieFile); } catch {}
+    }
+
+    broadcastEvent('state', { accountId: id, job: st, jobs: getAllJobsRecord() });
+    return { success: true, id };
+  });
+
+  app.post('/api/accounts/:id/login', async (req: FastifyRequest, reply: FastifyReply) => {
+    const id = sanitizeAccountId(String((req.params as any)?.id || ''));
+    if (!id) {
+      reply.code(400);
+      return { error: 'ID akun tidak valid.' };
+    }
+    const body = (req.body as any) || {};
+    const mode: 'auto' | 'manual' | 'midship' =
+      body.mode === 'manual' ? 'manual' : (body.mode === 'midship' ? 'midship' : 'auto');
+    const email = String(body.email || '').trim();
+    const password = String(body.password || '');
+
+    if (body.saveCredentials === true && email && password) {
+      const rawList = loadRawAccountsConfig();
+      const target = rawList.find(a => String(a?.id || '').toLowerCase() === id);
+      if (target) {
+        target.credentials = { email, password };
+        saveRawAccountsConfig(rawList);
+      }
+    }
+
+    const res = launchAccountLoginProcess({
+      accountId: id,
+      mode,
+      email: email || undefined,
+      password: password || undefined,
+      midship: body.midship,
+      windowed: typeof body.windowed === 'boolean' ? body.windowed : true,
+    });
+    if (!res.ok) {
+      reply.code(res.status);
+      return { error: res.error };
+    }
+    return { success: true, job: res.job, jobs: getAllJobsRecord() };
+  });
 
   function evaluateCalendarSchedules(reason: 'startup' | 'tick' | 'panel_open'): string[] {
     const rules = getCalendarSchedules();
@@ -3686,6 +5425,10 @@ async function startDashboardServer(): Promise<void> {
       const x = Math.round(xRatio * Number(dims.w || 600));
       const y = Math.round(yRatio * Number(dims.h || 960));
 
+      await sendCdpPreviewCommand(account.cdpPort, target, 'Runtime.evaluate', {
+        expression: "if (typeof window.__gbfNotifyUserIntervention === 'function') window.__gbfNotifyUserIntervention('preview_click', true);",
+      }, 1000).catch(() => null);
+
       await sendCdpPreviewCommand(account.cdpPort, target, 'Input.dispatchMouseEvent', {
         type: 'mouseMoved',
         x,
@@ -3732,6 +5475,10 @@ async function startDashboardServer(): Promise<void> {
     const pressEnter = Boolean(body.pressEnter);
 
     try {
+      await sendCdpPreviewCommand(account.cdpPort, target, 'Runtime.evaluate', {
+        expression: "if (typeof window.__gbfNotifyUserIntervention === 'function') window.__gbfNotifyUserIntervention('preview_type', true);",
+      }, 1000).catch(() => null);
+
       if (text.length > 0) {
         await sendCdpPreviewCommand(account.cdpPort, target, 'Input.insertText', { text });
       }
@@ -3755,6 +5502,118 @@ async function startDashboardServer(): Promise<void> {
     } catch (err: any) {
       reply.code(500);
       return { error: `Gagal mengirim teks: ${err.message}` };
+    }
+  });
+
+  // Bagian ini menyediakan daftar katalog raid terurut bintang dan seri untuk dropdown target boss di Editor Visual.
+  app.get('/api/raids/catalog', async (_req: FastifyRequest, reply: FastifyReply) => {
+    return reply.send({ raids: getCategorizedRaidCatalog() });
+  });
+
+  // Bagian ini mengatur endpoint panel CAPTCHA Dashboard: membaca gambar aktif dan meneruskan jawaban operator.
+  app.get('/api/captcha/state', async (req: FastifyRequest, reply: FastifyReply) => {
+    const query = (req.query as any) || {};
+    const accountId = String(query.accountId || 'acc1');
+    const account = AccountRegistry.getAccountById(accountId);
+    if (!account) {
+      reply.code(400);
+      return { error: `Akun "${accountId}" tidak ditemukan.` };
+    }
+
+    const st = getOrCreateJobState(account.id);
+    const clearDetectedFlag = () => {
+      if (st.captchaDetected) {
+        st.captchaDetected = false;
+        broadcastEvent('state', { accountId: account.id, job: st, jobs: getAllJobsRecord() });
+      }
+    };
+
+    const target = await resolveCdpTarget(account.cdpPort);
+    const targetUrl = String(target?.url || '');
+    if (!target || !isCaptchaInspectableTargetUrl(targetUrl)) {
+      return { active: false, online: Boolean(target) };
+    }
+
+    try {
+      const evalRes = await sendCdpPreviewCommand(account.cdpPort, target, 'Runtime.evaluate', {
+        expression: CAPTCHA_INSPECT_EXPRESSION,
+        returnByValue: true,
+      }, 2500);
+      const info = evalRes?.result?.value || { active: false };
+      if (!info.active) {
+        clearDetectedFlag();
+        return { active: false, online: true };
+      }
+
+      if (!st.captchaDetected) {
+        st.captchaDetected = true;
+        recordCaptchaStat(account.id, st.templateId);
+        broadcastEvent('state', { accountId: account.id, job: st, jobs: getAllJobsRecord() });
+      }
+
+      let imageDataUrl = typeof info.dataUrl === 'string' && info.dataUrl.startsWith('data:image/') ? info.dataUrl : '';
+      if (!imageDataUrl && info.rect && info.rect.width > 0 && info.rect.height > 0) {
+        const shot = await sendCdpPreviewCommand(account.cdpPort, target, 'Page.captureScreenshot', {
+          format: 'png',
+          clip: { x: info.rect.x, y: info.rect.y, width: info.rect.width, height: info.rect.height, scale: 1 },
+        }, 3000).catch(() => null);
+        if (shot?.data) imageDataUrl = 'data:image/png;base64,' + shot.data;
+      }
+
+      return {
+        active: true,
+        online: true,
+        kind: info.kind === 'tiles' ? 'tiles' : 'text',
+        tileCount: Number(info.tileCount || 0),
+        hasInput: Boolean(info.hasInput),
+        imageDataUrl,
+      };
+    } catch (err: any) {
+      reply.code(500);
+      return { error: `Gagal membaca CAPTCHA: ${err.message}` };
+    }
+  });
+
+  app.post('/api/captcha/submit', async (req: FastifyRequest, reply: FastifyReply) => {
+    const body = (req.body as any) || {};
+    const accountId = String(body.accountId || 'acc1');
+    const account = AccountRegistry.getAccountById(accountId);
+    if (!account) {
+      reply.code(400);
+      return { error: `Akun "${accountId}" tidak ditemukan.` };
+    }
+
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    if (!code || code.length > 64) {
+      reply.code(400);
+      return { error: 'Jawaban CAPTCHA kosong atau terlalu panjang.' };
+    }
+
+    const target = await resolveCdpTarget(account.cdpPort);
+    if (!target) {
+      reply.code(404);
+      return { error: `Chrome port ${account.cdpPort} tidak aktif.` };
+    }
+
+    try {
+      await sendCdpPreviewCommand(account.cdpPort, target, 'Runtime.evaluate', {
+        expression: "if (typeof window.__gbfNotifyUserIntervention === 'function') window.__gbfNotifyUserIntervention('captcha_panel', true);",
+      }, 1000).catch(() => null);
+
+      const res = await sendCdpPreviewCommand(account.cdpPort, target, 'Runtime.evaluate', {
+        expression: buildCaptchaSubmitExpression(code),
+        returnByValue: true,
+      }, 3000);
+      const out = res?.result?.value || { ok: false, reason: 'Tidak ada respon dari halaman GBF.' };
+      if (!out.ok) {
+        reply.code(409);
+        return { error: out.reason || 'Gagal mengirim jawaban CAPTCHA.' };
+      }
+      appendLog(account.id, 'system', `[Dashboard] Jawaban CAPTCHA dikirim dari panel Dashboard untuk ${account.name}.`);
+      return { success: true };
+    } catch (err: any) {
+      reply.code(500);
+      return { error: `Gagal mengirim jawaban CAPTCHA: ${err.message}` };
     }
   });
 
@@ -3830,6 +5689,7 @@ async function startDashboardServer(): Promise<void> {
     const rec = macroRecorders.get(accountId);
     if (rec) {
       rec.steps = [];
+      rec.pendingSkills = [];
       rec.currentTurn = 1;
       rec.fullAutoActive = false;
       rec.resultReached = false;

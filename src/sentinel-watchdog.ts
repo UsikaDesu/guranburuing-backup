@@ -12,6 +12,7 @@ export interface SentinelOptions {
   enableTwoWayDiscord?: boolean;
   browserWaitTimeoutMs?: number;
   skipBrowserWaitOnHalt?: boolean;
+  shouldStop?: () => boolean;
 }
 
 export class SentinelWatchdog {
@@ -20,6 +21,7 @@ export class SentinelWatchdog {
   private alertRelay: AlertRelay;
   private options: SentinelOptions;
   private sessionContext: SentinelContext = {};
+  private shouldStopChecker: (() => boolean) | null = null;
 
   public setSessionContext(ctx: Partial<SentinelContext>): void {
     this.sessionContext = { ...this.sessionContext, ...ctx };
@@ -88,7 +90,12 @@ export class SentinelWatchdog {
   ) {
     this.alertRelay = alertRelay || new AlertRelay();
     this.options = options || { enableTwoWayDiscord: true };
+    this.shouldStopChecker = this.options.shouldStop || null;
     this.setupNetworkListener();
+  }
+
+  public setStopChecker(fn: (() => boolean) | null): void {
+    this.shouldStopChecker = fn;
   }
 
   public updatePage(newPage: Page): void {
@@ -588,6 +595,7 @@ export class SentinelWatchdog {
     if (this.isLocked) {
       const resolved = await this.handleVerificationChallenge();
       if (!resolved) {
+        if (this.shouldStopChecker?.()) return;
         await this.safelyReturnToHomescreenWithoutLogout();
         throw new Error('SENTINEL_LOCKED: Automation frozen awaiting human manual resolution. Returned to homescreen without logout.');
       }
@@ -598,6 +606,7 @@ export class SentinelWatchdog {
     if (hasCaptcha) {
       const resolved = await this.handleVerificationChallenge();
       if (!resolved) {
+        if (this.shouldStopChecker?.()) return;
         await this.safelyReturnToHomescreenWithoutLogout();
         throw new Error('SENTINEL_HALT: Captcha detected and not resolved. Automation safely stopped and returned to homescreen without logout.');
       }
@@ -712,9 +721,11 @@ export class SentinelWatchdog {
         if (reply === 'HALT_REQUESTED') {
           console.log(`[Sentinel] ⏸️ Operator requested manual halt via Discord DM.`);
           await discordDmRelay.sendConfirmation(
-            `⏸️ **Automation Halted**\nPlayer: **${displayName}**\nPaused for manual solving. Solve in your browser; automation will auto-resume once cleared.`
+            `⏸️ **Automation Halted**\nPlayer: **${displayName}**\nPaused for manual solving. Solve in your browser or Dashboard; automation will auto-resume once cleared.`
           );
-          return await this.waitForUserToSolveCaptcha(600000);
+          return await this.waitForUserToSolveCaptcha(
+            this.options.browserWaitTimeoutMs !== undefined ? this.options.browserWaitTimeoutMs : Infinity
+          );
         }
 
         if (reply) {
@@ -755,8 +766,8 @@ export class SentinelWatchdog {
       return false;
     }
 
-    const waitTimeout = this.options.browserWaitTimeoutMs || 600000;
-    // Fallback: wait for user to solve directly in browser
+    const waitTimeout = this.options.browserWaitTimeoutMs !== undefined ? this.options.browserWaitTimeoutMs : Infinity;
+    // Fallback: wait until the user solves CAPTCHA directly in browser or Dashboard panel
     console.log('[Sentinel] ⏱️ Waiting for operator to solve CAPTCHA in browser window...');
     return await this.waitForUserToSolveCaptcha(waitTimeout);
   }
@@ -991,15 +1002,38 @@ export class SentinelWatchdog {
    * Pauses and waits for the user to manually solve the captcha in their browser.
    * Resolves when the verification challenge disappears.
    */
-  public async waitForUserToSolveCaptcha(timeoutMs = 600000): Promise<boolean> {
-    console.log(`[Sentinel] ⏱️ Waiting for operator to solve CAPTCHA in browser (up to ${Math.round(timeoutMs / 60000)} minutes)...`);
+  public async waitForUserToSolveCaptcha(timeoutMs = Infinity, pollIntervalMs = 2000): Promise<boolean> {
+    if (Number.isFinite(timeoutMs)) {
+      console.log(`[Sentinel] ⏱️ Waiting for operator to solve CAPTCHA in browser (up to ${Math.round(timeoutMs / 60000)} minutes)...`);
+    } else {
+      console.log('[Sentinel] ⏱️ Waiting for operator to solve CAPTCHA in browser / Dashboard (paused until solved)...');
+    }
     const start = Date.now();
 
-    while (Date.now() - start < timeoutMs) {
-      await new Promise(r => setTimeout(r, 2500));
+    while (!Number.isFinite(timeoutMs) || Date.now() - start < timeoutMs) {
+      if (this.shouldStopChecker?.()) {
+        console.log('[Sentinel] Stop requested while waiting for CAPTCHA.');
+        return false;
+      }
 
-      const stillHasCaptcha = await this.inspectForVerification(true);
+      await new Promise(r => setTimeout(r, pollIntervalMs));
+
+      if (this.shouldStopChecker?.()) {
+        console.log('[Sentinel] Stop requested while waiting for CAPTCHA.');
+        return false;
+      }
+
+      const stillHasCaptcha = await this.inspectForVerification(true).catch(() => true);
       if (!stillHasCaptcha) {
+        // Confirm across a short interval in case GBF briefly swaps to a new puzzle after wrong answer
+        await new Promise(r => setTimeout(r, Math.min(800, pollIntervalMs)));
+        if (this.shouldStopChecker?.()) {
+          console.log('[Sentinel] Stop requested while waiting for CAPTCHA.');
+          return false;
+        }
+        const confirmedStillHasCaptcha = await this.inspectForVerification(true).catch(() => true);
+        if (confirmedStillHasCaptcha) continue;
+
         this.unlock();
         console.log('\n✅ [Sentinel] CAPTCHA resolved in browser! Resuming automation safely.\n');
         if (discordDmRelay.isConfigured()) {

@@ -1,4 +1,6 @@
 // src/engines/universal/types.ts
+// Bagian ini mengatur kontrak tipe state runtime workflow (termasuk status outcome server & wave),
+// konteks layanan bersama (UniversalContext), serta tipe hasil diagnostik kondisi layar.
 import { Page } from 'puppeteer-core';
 import { SentinelWatchdog } from '../../sentinel-watchdog.js';
 import {
@@ -50,6 +52,19 @@ export interface UniversalWorkflowState {
   totalPerfectRuns?: number;
   totalStepRetries?: number;
   totalFailedSteps?: number;
+  tripleZeroCallsThisBattle?: number;
+  utopiaFieldCastTurn?: number | null;
+  raidStickerSentThisBattle?: boolean;
+  ulfhedinnCastTurnByChar?: Record<number, number>;
+  serverBattleEnded?: boolean;
+  serverBattleEndedReason?: string;
+  serverBattleEndedAt?: number;
+  serverBossHp?: number | null;
+  serverBossMaxHp?: number | null;
+  currentBattleWave?: number;
+  totalBattleWaves?: number;
+  currentWaveBossCount?: number;
+  lastWaveAdvanceAt?: number;
 }
 
 export interface UniversalContext {

@@ -434,6 +434,35 @@ export class CdpConnectionManager {
     return this.browser;
   }
 
+  private ensureProfileDefaultZoom150(resolvedProfileDir: string): void {
+    const webkitUs = String(Date.now() * 1000 + 11644473600000000);
+    for (const sub of ['Default', 'Profile 1', 'Profile 3']) {
+      const prefPath = path.join(resolvedProfileDir, sub, 'Preferences');
+      try {
+        let obj: any = {};
+        if (fs.existsSync(prefPath)) {
+          obj = JSON.parse(fs.readFileSync(prefPath, 'utf-8') || '{}') || {};
+        } else if (sub !== 'Default') {
+          continue;
+        } else {
+          fs.mkdirSync(path.dirname(prefPath), { recursive: true });
+        }
+        if (!obj.partition || typeof obj.partition !== 'object') obj.partition = {};
+        if (!obj.partition.per_host_zoom_levels || typeof obj.partition.per_host_zoom_levels !== 'object') {
+          obj.partition.per_host_zoom_levels = {};
+        }
+        if (!obj.partition.per_host_zoom_levels.x || typeof obj.partition.per_host_zoom_levels.x !== 'object') {
+          obj.partition.per_host_zoom_levels.x = {};
+        }
+        obj.partition.per_host_zoom_levels.x['game.granbluefantasy.jp'] = {
+          last_modified: webkitUs,
+          zoom_level: 2.223901085741545,
+        };
+        fs.writeFileSync(prefPath, JSON.stringify(obj), 'utf-8');
+      } catch {}
+    }
+  }
+
   private launchChromeProcess(isHeadless: boolean, port: number, profileDir: string, proxy: string, forceRestart = false): void {
     const resolvedProfileDir = profileDir
       ? path.resolve(process.cwd(), profileDir)
@@ -449,9 +478,10 @@ export class CdpConnectionManager {
       }
     }
 
-    // Pre-clean stale Chromium SingletonLocks & patch third-party cookie Preferences in Rust (<0.5ms)
+    // Pre-clean stale Chromium SingletonLocks & patch third-party cookie Preferences + 150% default zoom
     rustBridge.cleanProfileLocks(resolvedProfileDir);
     rustBridge.patchChromePreferences(resolvedProfileDir);
+    this.ensureProfileDefaultZoom150(resolvedProfileDir);
 
     const isWin = process.platform === 'win32';
     if (isWin) {
@@ -670,11 +700,11 @@ export class CdpConnectionManager {
 
       if (config.isProduction && config.VIEWPORT_WIDTH && config.VIEWPORT_HEIGHT) {
         await page.setViewport({
-          width: config.VIEWPORT_WIDTH,
-          height: config.VIEWPORT_HEIGHT,
-          isMobile: true,
+          width: 400,
+          height: 640,
+          isMobile: false,
           hasTouch: true,
-          deviceScaleFactor: 1
+          deviceScaleFactor: 1.5
         }).catch(() => null);
       }
 

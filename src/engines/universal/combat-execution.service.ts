@@ -1,8 +1,48 @@
 // src/engines/universal/combat-execution.service.ts
+// Peta file:
+// - handleRepeat s/d handleTargetEnemy: kontrol loop repeat, exit condition, wait turn, wait wave
+// - useBattlePotion, sendBattleStartRaidSticker, handleHeal: potion, stiker raid awal, heal & backup
+// - handleSkill: eksekusi skill manual, modal target/pilihan, dan short-circuit saat boss mati di server
+// - handleSummon: eksekusi summon manual, tracking Triple Zero, dan short-circuit animasi boss mati
+// - handleAuto, handleGuard, handleSmartFullAuto: kontrol Auto/Guard dan loop Smart Full Auto
+// - executeTacticalReadySkills: prioritas skill taktis Smart Full Auto (Ulfhedinn, Vikala, Battleheart, Hype)
+// - inspectTripleZeroState & executeBeelzebubSummonIfAvailable: inspeksi wing Triple Zero dan omen musuh
+// - handleTapReady, handleQuickCall, handleAttack, handleReload, handleClick: eksekusi burst & reload cepat
+// - ensureMinimumHonors & ensureBattleConcluded: target honors minimum dan penutup battle + reload sinkronisasi
 import { Page } from 'puppeteer-core';
 import { UniversalContext } from './types.js';
 import { CombatResolutionService } from './combat-resolution.service.js';
 import { StepExecutionMonitorService } from './step-execution-monitor.service.js';
+import {
+  isTripleZeroIdentity,
+  resolveTripleZeroNextWing,
+  evaluateTripleZeroDecision,
+  extractTripleZeroWingStacks,
+  DEFAULT_TRIPLE_ZERO_BLACK_WING_MIN_BUFFS,
+  TripleZeroWing,
+} from './triple-zero.service.js';
+import { BossIntelService } from './boss-intel.service.js';
+import { StatusCatalogService } from './status-catalog.service.js';
+import {
+  detectVikalaSkill2Form,
+  extractUtopiaRemainingTurns,
+  evaluateVikalaSkill2Decision,
+} from './vikala-field.service.js';
+import {
+  parseChargeBarCost,
+  detectSelfSkillSeal,
+  isTacticalSkillReady,
+  sortTacticalSkills,
+  selectTacticalSkillsForPass,
+  isCharacterLockedByUlfhedinn,
+  checkSkillConditionRequirement,
+} from './tactical-skill.service.js';
+import { waitForUserInterventionCooldown } from './user-intervention.service.js';
+import {
+  resolveRaidStickerConfig,
+  selectRaidStickerCandidate,
+  RaidStickerCandidate,
+} from './raid-sticker.service.js';
 import { WorkflowStep, isSoloWorkflowTemplate } from '../../types/workflow.types.js';
 import { config, getAnimationSpeedupSettings } from '../../config.js';
 import {
@@ -20,11 +60,41 @@ import {
   getSpeedProfile
 } from '../../human-motor.js';
 
+export interface SummonTrayGeometryInput {
+  hasSummonOnClass: boolean;
+  slot1Left: number;
+  slot1Width: number;
+  slot2Left: number;
+  slot2Width: number;
+  targetSlot: number;
+  targetLeft?: number;
+  targetWidth?: number;
+}
+
+/**
+ * Verifies from bounding boxes whether the GBF summon tray finished fanning out for targetSlot.
+ */
+export function isSummonCardFannedOut(input: SummonTrayGeometryInput): boolean {
+  const hasBaseSpread =
+    input.slot1Width > 0 &&
+    input.slot2Width > 0 &&
+    input.slot2Left - input.slot1Left >= 35;
+  const trayOpen = hasBaseSpread || (input.hasSummonOnClass && input.slot2Width <= 0);
+  if (!trayOpen) return false;
+  if (input.targetSlot <= 1) return true;
+  if (input.targetWidth !== undefined && input.targetLeft !== undefined) {
+    if (input.targetWidth <= 0) return false;
+    if (input.slot1Width > 0 && input.targetLeft - input.slot1Left < 35) return false;
+  }
+  return true;
+}
+
 export interface CombatExecutionDependencies {
   combatResolution: CombatResolutionService;
   stepMonitor?: StepExecutionMonitorService;
   executeSingleStep?: (step: WorkflowStep, stepNum: number, runNumber: number) => Promise<boolean>;
   isManualWorkflow?: () => boolean;
+  observeBossTurnPayload?: (payload: any, kind: 'attack' | 'ability' | 'summon') => void;
 }
 
 export class CombatExecutionService {
@@ -68,6 +138,7 @@ export class CombatExecutionService {
     return this.ctx.template.isSolo === true;
   }
 
+  // Bagian ini mengatur kontrol alur repeat, kondisi keluar dini (exit_if_*), dan menunggu turn atau wave baru.
   /**
    * Executes a repeat block of subSteps.
    */
@@ -420,6 +491,7 @@ export class CombatExecutionService {
     return false;
   }
 
+  // Bagian ini mengatur pemilihan target musuh, penggunaan potion battle, dan tombol heal/backup.
   /**
    * Selects an enemy target index (1, 2, or 3).
    */
@@ -563,10 +635,10 @@ export class CombatExecutionService {
 
     await humanReactionDelay(160, 0.12);
 
-    // For Green Potion: select the target frontline character (pos 0..3) inside the member selection modal
-    if (pType === 'green') {
+    // Helper to locate and select target ally (pos 0..3) and confirm OK popup
+    const selectGreenTarget = async (preferMouseClick: boolean) => {
       const pos = typeof targetCharPos === 'number' && targetCharPos >= 0 && targetCharPos <= 3 ? targetCharPos : 0;
-      await this.page.evaluate((charPos: number) => {
+      const targetRect = await this.page.evaluate((charPos: number, useDomClick: boolean) => {
         const isVis = (el: HTMLElement | null) =>
           Boolean(el && window.getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0);
         const popups = Array.from(
@@ -574,62 +646,342 @@ export class CombatExecutionService {
         ) as HTMLElement[];
         const targetSelectors = [
           `.lis-character${charPos}`,
+          `.lis-character[pos="${charPos}"]`,
+          `.btn-select-character[pos="${charPos}"]`,
           `.btn-command-character[pos="${charPos}"]`,
           `.btn-character[pos="${charPos}"]`,
-          `[pos="${charPos}"]`,
+          `.prt-member [pos="${charPos}"]`,
           `[data-character-pos="${charPos}"]`,
         ].join(', ');
+        const triggerEl = (el: HTMLElement) => {
+          const rect = el.getBoundingClientRect();
+          if (useDomClick) {
+            const $ = (window as any).$ || (window as any).Zepto;
+            if ($) $(el).trigger('tap');
+            else el.click();
+          }
+          return { found: true, cx: rect.left + rect.width / 2, cy: rect.top + rect.height / 2 };
+        };
+
         for (const pop of popups) {
           if (!isVis(pop)) continue;
           const targetEl = pop.querySelector(targetSelectors) as HTMLElement | null;
-          if (targetEl && isVis(targetEl)) {
-            const $ = (window as any).$ || (window as any).Zepto;
-            if ($) $(targetEl).trigger('tap');
-            else targetEl.click();
-            return true;
-          }
+          if (targetEl && isVis(targetEl)) return triggerEl(targetEl);
+          const listChars = Array.from(
+            pop.querySelectorAll('.lis-character, .btn-select-character, .btn-command-character, .btn-character, .prt-member > *')
+          ) as HTMLElement[];
+          const visChars = listChars.filter(el => isVis(el));
+          if (visChars[charPos]) return triggerEl(visChars[charPos]);
+        }
+
+        // Fallback if GBF transitioned target selection onto main party portraits
+        const hudSelectors = [
+          `.prt-party-chara .lis-character${charPos}`,
+          `.prt-command-top .btn-command-character[pos="${charPos}"]`,
+          `.btn-command-character.target-able[pos="${charPos}"]`,
+          `.lis-character${charPos}.target-able`,
+        ].join(', ');
+        const hudTarget = Array.from(document.querySelectorAll(hudSelectors)).find(el => isVis(el as HTMLElement)) as HTMLElement | undefined;
+        if (hudTarget) return triggerEl(hudTarget);
+
+        return { found: false, cx: 0, cy: 0 };
+      }, pos, !preferMouseClick).catch(() => ({ found: false, cx: 0, cy: 0 }));
+
+      if (targetRect.found && preferMouseClick && targetRect.cx > 0 && targetRect.cy > 0) {
+        await this.page.mouse.click(targetRect.cx, targetRect.cy).catch(() => {});
+      }
+      return targetRect.found;
+    };
+
+    const clickPotionConfirmOk = async () => {
+      await this.page.evaluate(() => {
+        const isVis = (el: HTMLElement | null) =>
+          Boolean(el && window.getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0);
+        const okSelectors = [
+          '.btn-usual-ok.btn-item-use',
+          '.btn-usual-ok.se-use',
+          '.pop-temporary-item .btn-usual-ok',
+          '.pop-select-member .btn-usual-ok',
+          '.pop-usual.pop-show .btn-usual-ok',
+          '#pop .btn-usual-ok',
+        ].join(', ');
+        const candidates = Array.from(document.querySelectorAll(okSelectors)) as HTMLElement[];
+        const okBtn = candidates.find(el => isVis(el)) || null;
+        if (okBtn) {
+          const $ = (window as any).$ || (window as any).Zepto;
+          if ($) $(okBtn).trigger('tap');
+          else okBtn.click();
+          return true;
         }
         return false;
-      }, pos).catch(() => false);
+      }).catch(() => false);
+    };
+
+    // For Green Potion: select the target frontline character (pos 0..3) inside the member selection modal
+    if (pType === 'green') {
+      let targeted = await selectGreenTarget(false);
+      if (!targeted) {
+        await humanReactionDelay(180, 0.12);
+        targeted = await selectGreenTarget(false);
+      }
       await humanReactionDelay(140, 0.12);
     }
 
     // Confirm OK button if Item Use Confirmation popup is visible
-    await this.page.evaluate(() => {
-      const isVis = (el: HTMLElement | null) =>
-        Boolean(el && window.getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0);
-      const okSelectors = [
-        '.btn-usual-ok.btn-item-use',
-        '.btn-usual-ok.se-use',
-        '.pop-temporary-item .btn-usual-ok',
-        '.pop-select-member .btn-usual-ok',
-        '.pop-usual.pop-show .btn-usual-ok',
-        '#pop .btn-usual-ok',
-      ].join(', ');
-      const candidates = Array.from(document.querySelectorAll(okSelectors)) as HTMLElement[];
-      const okBtn = candidates.find(el => isVis(el)) || null;
-      if (okBtn) {
-        const $ = (window as any).$ || (window as any).Zepto;
-        if ($) $(okBtn).trigger('tap');
-        else okBtn.click();
-      }
-    }).catch(() => null);
+    await clickPotionConfirmOk();
 
-    await netPromise;
+    let netOk = await netPromise;
+    if (!netOk) {
+      const retryNetPromise = this.deps.combatResolution.waitForNetworkResponse('temporary_item_result.json', 2500);
+      if (pType === 'green') {
+        await selectGreenTarget(true);
+        await humanReactionDelay(150, 0.12);
+      }
+      await clickPotionConfirmOk();
+      netOk = await retryNetPromise;
+    }
+
     await logNormalDelay(220, 0.12);
     await closePotionPopup();
     await this.deps.combatResolution.dismissCombatDrawersAndPopups();
+    if (!netOk) {
+      console.log(`[Workflow] ⚠️ Penggunaan ${pType === 'green' ? 'Green Potion' : (pType === 'blue' ? 'Blue Potion' : 'Elixir')} tidak terkonfirmasi server.`);
+      return 'FAILED';
+    }
     return 'USED';
+  }
+
+  private async yieldIfUserIntervening(): Promise<boolean> {
+    return await waitForUserInterventionCooldown(this.page, {
+      shouldAbort: () => this.ctx.state.stopRequested,
+    });
+  }
+
+  // [Fixed] Bagian ini mengatur eksekusi stiker raid awal berdasarkan ID/label permanen.
+  // Verifikasi: tests/unit/raid-sticker.test.ts
+  /**
+   * Sends a battle-start chat sticker in multi-raids (#raid_multi) to claim +2 Blue Potions.
+   * Respects per-account Dashboard settings (.env) and per-template overrides (slot 1-30 or custom sticker ID).
+   */
+  public async sendBattleStartRaidSticker(): Promise<boolean> {
+    if (this.ctx.state.raidStickerSentThisBattle || this.ctx.state.stopRequested) {
+      return false;
+    }
+    if (await this.deps.combatResolution.isBattleEnded()) {
+      return false;
+    }
+
+    const firstAction = this.ctx.template.steps[0]?.code || this.ctx.template.steps[0]?.action;
+    const stickerCfg = resolveRaidStickerConfig({
+      templateAutoSticker: this.ctx.template.autoRaidSticker,
+      templateStickerSlot: this.ctx.template.raidStickerSlot,
+      templateStickerId: this.ctx.template.raidStickerId,
+      envAutoSticker: config.AUTO_RAID_STICKER,
+      envStickerSlot: config.RAID_STICKER_SLOT,
+      envStickerId: config.RAID_STICKER_ID,
+      isSoloQuest: this.deps.combatResolution.isSoloQuest(),
+      isTapReadyStart: firstAction === 'tap_ready',
+    });
+
+    if (!stickerCfg.enabled) {
+      return false;
+    }
+
+    const isMultiRaid = await this.page.evaluate(() => window.location.hash.includes('raid_multi')).catch(() => false);
+    if (!isMultiRaid) {
+      return false;
+    }
+
+    await this.yieldIfUserIntervening();
+    if (this.ctx.state.stopRequested) return false;
+
+    await this.deps.combatResolution.dismissCombatDrawersAndPopups();
+
+    const stickerBtnClicked = await this.page.evaluate(() => {
+      const isVis = (el: HTMLElement | null) =>
+        Boolean(el && el.offsetParent !== null && window.getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0);
+      // GBF has two buttons in .cnt-raid-chat: `.btn-chat.comment[category="-1"]` (text chat)
+      // and `.btn-chat[category="9999"]` (stamp/sticker picker). Strictly target category="9999" / non-comment.
+      const stickerBtn = Array.from(
+        document.querySelectorAll('.cnt-raid-chat .btn-chat[category="9999"], .btn-chat[category="9999"], .cnt-raid-chat .btn-chat:not(.comment)')
+      ).find(el => isVis(el as HTMLElement)) as HTMLElement | undefined;
+      if (!stickerBtn) return false;
+      const $ = (window as any).$ || (window as any).Zepto;
+      if ($) $(stickerBtn).trigger('tap');
+      stickerBtn.click();
+      return true;
+    }).catch(() => false);
+
+    if (!stickerBtnClicked) {
+      return false;
+    }
+
+    // Wait for GET /rest/multiraid/stamp_list -> `.pop-usual.pop-ready-stamp.pop-show` to render .lis-stamp items
+    if (typeof (this.page as any).waitForFunction === 'function') {
+      await this.page.waitForFunction(() => {
+        const isVis = (el: HTMLElement | null) =>
+          Boolean(el && el.offsetParent !== null && window.getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0);
+        const pop = document.querySelector('.pop-usual.pop-ready-stamp.pop-show, #pop .pop-ready-stamp.pop-show') as HTMLElement | null;
+        if (!pop || !isVis(pop)) return false;
+        return Array.from(pop.querySelectorAll('.lis-stamp')).some(el => isVis(el as HTMLElement));
+      }, { timeout: 2500 }).catch(() => null);
+    } else {
+      await new Promise(r => setTimeout(r, 350));
+    }
+
+    const closeStampPopup = async () => {
+      await this.page.evaluate(() => {
+        const isVis = (el: HTMLElement | null) =>
+          Boolean(el && el.offsetParent !== null && window.getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0);
+        const closeBtn = Array.from(
+          document.querySelectorAll(
+            '.pop-ready-stamp .btn-usual-close, .pop-ready-stamp .btn-usual-cancel, .pop-chat .btn-usual-close, .pop-chat .btn-usual-cancel, #pop .btn-usual-close, #pop .btn-usual-cancel'
+          )
+        ).find(el => isVis(el as HTMLElement)) as HTMLElement | undefined;
+        if (closeBtn) {
+          const $ = (window as any).$ || (window as any).Zepto;
+          if ($) $(closeBtn).trigger('tap');
+          closeBtn.click();
+        }
+      }).catch(() => null);
+    };
+
+    const candidates: RaidStickerCandidate[] = await this.page.evaluate(() => {
+      const isVis = (el: HTMLElement | null) =>
+        Boolean(el && el.offsetParent !== null && window.getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0);
+      const rootPop = (
+        Array.from(
+          document.querySelectorAll('.pop-usual.pop-ready-stamp.pop-show, #pop .pop-ready-stamp.pop-show, .pop-ready-stamp, #pop .pop-chat.pop-show')
+        ).find(el => isVis(el as HTMLElement)) || document
+      ) as HTMLElement;
+
+      const seenIds = new Set<string>();
+      const seenEls = new Set<HTMLElement>();
+      const els: HTMLElement[] = [];
+
+      const pushEl = (node: Element) => {
+        const h = node as HTMLElement;
+        if (seenEls.has(h)) return;
+        const chatId = String(
+          h.getAttribute('chatid') ||
+          h.getAttribute('stamp-id') ||
+          h.getAttribute('data-stamp-id') ||
+          h.getAttribute('data-id') ||
+          ''
+        ).trim();
+        if (chatId && seenIds.has(chatId)) return;
+        seenEls.add(h);
+        if (chatId) seenIds.add(chatId);
+        els.push(h);
+      };
+
+      // Active visible slide first (natural 1..N visual order), then other flexslider slides so custom IDs always resolve
+      rootPop.querySelectorAll('.lis-stamp-slider.flex-active-slide .lis-stamp').forEach(node => {
+        if (isVis(node as HTMLElement)) pushEl(node);
+      });
+      rootPop.querySelectorAll('.prt-stamp-wrapper .lis-stamp, .lis-stamp').forEach(node => pushEl(node));
+
+      return els.map((el, idx) => {
+        const img = (el.tagName === 'IMG' ? el : el.querySelector('img')) as HTMLImageElement | null;
+        const imgSrc = String(img?.getAttribute('src') || '');
+        const stampAttr = String(
+          el.getAttribute('chatid') ||
+          el.getAttribute('stamp-id') ||
+          el.getAttribute('data-stamp-id') ||
+          el.getAttribute('data-id') ||
+          ''
+        ).trim();
+        const mImg = imgSrc.match(/stamp(?:_)?(\d+)/i) || imgSrc.match(/\/(\d+)\.png/i);
+        const stampId = stampAttr || (mImg ? mImg[1] : '');
+        const label = String(el.getAttribute('title') || img?.getAttribute('alt') || '').trim();
+        return { index: idx, stampId, imgSrc, label };
+      });
+    }).catch(() => []);
+
+    const picked = selectRaidStickerCandidate(candidates, {
+      stickerId: stickerCfg.stickerId,
+      slot: stickerCfg.slot,
+    });
+
+    if (!picked) {
+      await closeStampPopup();
+      return false;
+    }
+
+    const netPromise = this.deps.combatResolution.waitForNetworkResponse('chat_result.json', 2500);
+    const clickedOk = await this.page.evaluate(
+      (targetStampId: string, targetIdx: number) => {
+        const isVis = (el: HTMLElement | null) =>
+          Boolean(el && el.offsetParent !== null && window.getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0);
+        const rootPop = (
+          Array.from(
+            document.querySelectorAll('.pop-usual.pop-ready-stamp.pop-show, #pop .pop-ready-stamp.pop-show, .pop-ready-stamp, #pop .pop-chat.pop-show')
+          ).find(el => isVis(el as HTMLElement)) || document
+        ) as HTMLElement;
+
+        let targetEl: HTMLElement | null = null;
+        if (targetStampId) {
+          targetEl = rootPop.querySelector(
+            `.lis-stamp[chatid="${targetStampId}"], .lis-stamp[stamp-id="${targetStampId}"], .lis-stamp[data-stamp-id="${targetStampId}"]`
+          ) as HTMLElement | null;
+        }
+        if (!targetEl) {
+          const allStamps: HTMLElement[] = [];
+          const seen = new Set<HTMLElement>();
+          rootPop.querySelectorAll('.lis-stamp-slider.flex-active-slide .lis-stamp').forEach(n => {
+            const h = n as HTMLElement;
+            if (isVis(h) && !seen.has(h)) {
+              seen.add(h);
+              allStamps.push(h);
+            }
+          });
+          rootPop.querySelectorAll('.prt-stamp-wrapper .lis-stamp, .lis-stamp').forEach(n => {
+            const h = n as HTMLElement;
+            if (!seen.has(h)) {
+              seen.add(h);
+              allStamps.push(h);
+            }
+          });
+          targetEl = allStamps[targetIdx] || null;
+        }
+        if (!targetEl) return false;
+        const $ = (window as any).$ || (window as any).Zepto;
+        if ($) $(targetEl).trigger('tap');
+        targetEl.click();
+        return true;
+      },
+      picked.stampId,
+      picked.index
+    ).catch(() => false);
+
+    if (!clickedOk) {
+      await closeStampPopup();
+      return false;
+    }
+
+    const netConfirmed = await netPromise;
+    await logNormalDelay(180, 0.12);
+    await closeStampPopup();
+    await this.deps.combatResolution.dismissCombatDrawersAndPopups();
+
+    this.ctx.state.raidStickerSentThisBattle = true;
+    console.log(
+      `[Combat] 💬 Sticker awal battle terkirim (Slot #${picked.slot}${picked.stampId ? ` / ID ${picked.stampId}` : ''}${netConfirmed ? ', chat_result OK' : ''}) untuk bonus Blue Potion.`
+    );
+    return true;
   }
 
   /**
    * Uses temporary potion (Green, Blue, or Elixir).
    */
   public async handleHeal(step: WorkflowStep): Promise<boolean> {
+    await this.yieldIfUserIntervening();
+    if (this.ctx.state.stopRequested) return false;
     const pType = step.potionType || 'green';
     await this.deps.combatResolution.dismissCombatDrawersAndPopups();
 
-    const partyCheck = await this.page.evaluate(() => {
+    const antiHealIds = Array.from(StatusCatalogService.getStatusIdsByEffectTag('anti_heal'));
+    const partyCheck = await this.page.evaluate((antiHealIdList: string[]) => {
       const stage = (window as any).stage;
       const rawPlayers = stage?.gGameStatus?.player?.param || stage?.pJsnData?.player?.param;
       const players = Array.isArray(rawPlayers) ? rawPlayers : (rawPlayers ? Object.values(rawPlayers) : []);
@@ -643,14 +995,14 @@ export class CombatExecutionService {
         const ratio = Number(p.hp) / max;
         const debuffs = Array.isArray(p?.condition?.debuff) ? p.condition.debuff : [];
         const zombie = debuffs.some((d: any) => {
-          const st = String(d?.status || '');
           const nm = String(d?.name || '').toLowerCase();
-          return st === '1263' || st === '1397' || nm.includes('zombi') || nm.includes('ゾンビ') || nm.includes('undead') || nm.includes('アンデッド');
+          return nm.includes('zombi') || nm.includes('ゾンビ') || nm.includes('undead') || nm.includes('アンデッド');
         });
         const strongArmed = debuffs.some((d: any) => {
-          const st = String(d?.status || '');
+          const st = String(d?.status || '').trim();
+          const baseSt = st.split('_')[0];
           const nm = String(d?.name || '').toLowerCase();
-          return st === '1097' || nm.includes('strong armed') || nm.includes('強圧');
+          return baseSt === '1012' || antiHealIdList.includes(baseSt) || nm.includes('strong armed') || nm.includes('強圧');
         });
         aliveEntries.push({ pos: i, ratio, zombie, strongArmed });
       }
@@ -664,7 +1016,7 @@ export class CombatExecutionService {
       eligible.sort((a, b) => a.ratio - b.ratio);
       if (eligible[0].ratio >= 0.90) return { shouldHeal: false, reason: 'healthy', lowestPos: eligible[0].pos };
       return { shouldHeal: true, reason: 'damaged', lowestPos: eligible[0].pos };
-    }).catch(() => ({ shouldHeal: true, reason: 'unknown', lowestPos: 0 }));
+    }, antiHealIds).catch(() => ({ shouldHeal: true, reason: 'unknown', lowestPos: 0 }));
 
     if (!partyCheck.shouldHeal) {
       console.log(`[Combat] Skipping ${pType} potion (${partyCheck.reason}).`);
@@ -708,7 +1060,11 @@ export class CombatExecutionService {
    * placement in GBF's Ability Queue (.prt-ability-rail) or active cast state, and awaits server
    * confirmation (ability_result.json) without corrupting stage.gGameStatus.lock.
    */
+  // [Fixed] Bagian ini mengatur eksekusi skill manual, modal target/pilihan, dan short-circuit saat boss mati di server.
+  // Verifikasi: tests/unit/skill-choices.test.ts, tests/unit/combat-outcome.test.ts
   public async handleSkill(step: WorkflowStep): Promise<boolean> {
+    await this.yieldIfUserIntervening();
+    if (this.ctx.state.stopRequested) return false;
     (this.ctx.state as any).lastAttackReloadedAt = 0;
     const stepStart = Date.now();
     const runNum = (this.ctx.state.totalCompletedRuns || 0) + 1;
@@ -1091,6 +1447,30 @@ export class CombatExecutionService {
         reason: `Timed out waiting for drawer/button readiness (${readinessTimeoutMs}ms)`
       });
       return step.optional ? true : false;
+    }
+
+    if (step.skillPhase === 'field' || step.skillPhase === 'buff') {
+      const detectedForm = detectVikalaSkill2Form({ abilityName: skillDisplayName || preState.abilityName });
+      if (detectedForm && detectedForm !== step.skillPhase) {
+        console.log(
+          `[Combat] ⏭️ Skill C${char}S${skill}${skillDisplayName ? ` ("${skillDisplayName}")` : ''} sedang di fase ${detectedForm.toUpperCase()}, preset meminta fase ${step.skillPhase.toUpperCase()}. Melewati agar tidak salah fase.`
+        );
+        this.stepMonitor.recordStepReceipt({
+          runNumber: runNum,
+          stepNumber: stepNum,
+          step,
+          dynamicName: skillDisplayName || preState.abilityName,
+          status: 'SKIPPED_OPTIONAL',
+          verified: true,
+          attempts: 1,
+          durationMs: Date.now() - stepStart,
+          preState,
+          networkConfirmed: false,
+          stateMutated: false,
+          reason: `Skill phase mismatch (current: ${detectedForm}, expected: ${step.skillPhase})`
+        });
+        return true;
+      }
     }
 
     // 2. Closed-Loop Enforced Skill Press + Target Selection + Queue (.prt-ability-rail) & Cast (ability_result.json) Verification
@@ -1546,6 +1926,9 @@ export class CombatExecutionService {
       });
       const waitNetStart = Date.now();
       const maxNetWaitMs = isTurbo ? 7500 : 12000;
+      const selectedChoiceKeys = new Set<string>();
+      let modalTargetClicked = false;
+      let lastModalClickAt = 0;
 
       while (!netResolved && Date.now() - waitNetStart < maxNetWaitMs) {
         if (this.ctx.state.stopRequested) return false;
@@ -1588,9 +1971,22 @@ export class CombatExecutionService {
           netRequestSentAt > 0 &&
           Date.now() - netRequestSentAt >= (isTurbo ? 3200 : 4500);
         const needsReTap = (!netRequestSent || requestStalled) && Date.now() - lastReTapAt >= nextReTapIntervalMs;
+        const canClickModal = !netRequestSent && Date.now() - lastModalClickAt >= (isTurbo ? 160 : 240);
         const waitAnimCfg = getAnimationSpeedupSettings();
         const tickState = await this.page.evaluate(
-          (cNum: number, sNum: number, tChar: number | undefined, allowReTap: boolean, allowSpeedup: boolean, tickMs: number) => {
+          (
+            cNum: number,
+            sNum: number,
+            tChar: number | undefined,
+            sChoices: Array<number | string> | undefined,
+            sChoiceLabels: string[] | undefined,
+            clickedChoiceKeysList: string[],
+            alreadyTargeted: boolean,
+            allowModalClick: boolean,
+            allowReTap: boolean,
+            allowSpeedup: boolean,
+            tickMs: number
+          ) => {
             if (allowSpeedup) {
               const cjs = (window as any).createjs;
               if (cjs?.Tween?.tick) {
@@ -1604,24 +2000,92 @@ export class CombatExecutionService {
               else if (typeof el.click === 'function') el.click();
             };
 
-            // If target selection popup is still open for a targeted skill, tap the target character
-            if (tChar) {
-              const tIdx = tChar - 1;
+            // Handle visible target selection and/or multi-choice buff modals (e.g. Orologia S3 Phase 2)
+            const hasChoices = Array.isArray(sChoices) && sChoices.length > 0;
+            if (allowModalClick && (tChar || hasChoices)) {
               const popups = Array.from(
-                document.querySelectorAll('.pop-usual, .pop-select-member, .prt-popup-body, .pop-target, #pop')
+                document.querySelectorAll('.pop-usual, .pop-select-member, .pop-select-ability, .prt-popup-body, .pop-target, .pop-ability, #pop')
               ) as HTMLElement[];
               for (const pop of popups) {
                 if (!pop || pop.offsetParent === null || (pop.offsetWidth !== undefined && pop.offsetWidth <= 0) || window.getComputedStyle(pop).display === 'none') {
                   continue;
                 }
-                const targetEl = (
-                  pop.querySelector(`.lis-character${tIdx}`) ||
-                  pop.querySelector(`.btn-command-character[pos="${tIdx}"]`) ||
-                  pop.querySelector(`[pos="${tIdx}"]`)
-                ) as HTMLElement | null;
-                if (targetEl && targetEl.offsetParent !== null) {
-                  triggerTap(targetEl);
-                  return { reTapped: true, transitionedToCooldown: false };
+
+                if (tChar && !alreadyTargeted) {
+                  const tIdx = tChar - 1;
+                  const targetEl = (
+                    pop.querySelector(`.lis-character${tIdx}`) ||
+                    pop.querySelector(`.btn-command-character[pos="${tIdx}"]`) ||
+                    pop.querySelector(`.prt-member [pos="${tIdx}"]`) ||
+                    pop.querySelector(`[pos="${tIdx}"]:not(.lis-ability)`)
+                  ) as HTMLElement | null;
+                  if (targetEl && targetEl.offsetParent !== null) {
+                    const alreadyActive =
+                      targetEl.classList.contains('selected') ||
+                      targetEl.classList.contains('active') ||
+                      targetEl.classList.contains('on');
+                    if (!alreadyActive) {
+                      triggerTap(targetEl);
+                      return { reTapped: false, modalClicked: true, clickedTarget: true, clickedChoiceKey: '', transitionedToCooldown: false };
+                    }
+                  }
+                }
+
+                if (hasChoices) {
+                  const rawChoiceItems = Array.from(
+                    pop.querySelectorAll('.lis-ability, .lis-select, .btn-select, .btn-ability, [data-choice-id], [data-ability-id], [data-select-id], [ability-id], .prt-choice-list > *, .prt-ability-list > *, .prt-select-list > *')
+                  ) as HTMLElement[];
+                  const choiceItems = rawChoiceItems.filter(item => {
+                    if (item.matches('.btn-usual-ok, .btn-usual-cancel, .btn-close, .btn-ok, .btn-cancel, .lis-character0, .lis-character1, .lis-character2, .lis-character3')) {
+                      return false;
+                    }
+                    const st = window.getComputedStyle(item);
+                    const r = item.getBoundingClientRect();
+                    return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+                  });
+
+                  for (let ci = 0; ci < sChoices!.length; ci++) {
+                    const desired = sChoices![ci];
+                    const cKey = `${ci}:${String(desired)}`;
+                    if (clickedChoiceKeysList.includes(cKey)) continue;
+
+                    const desiredStr = typeof desired === 'string' ? desired.toLowerCase().trim() : '';
+                    const lblHint = sChoiceLabels && sChoiceLabels[ci] ? String(sChoiceLabels[ci]).toLowerCase().trim() : '';
+                    let matchEl: HTMLElement | null = null;
+
+                    if (desiredStr || lblHint) {
+                      matchEl = choiceItems.find(item => {
+                        const txt = String(item.getAttribute('ability-name') || item.textContent || '').toLowerCase();
+                        return (desiredStr && txt.includes(desiredStr)) || (lblHint && txt.includes(lblHint));
+                      }) || null;
+                    }
+                    if (!matchEl && typeof desired === 'number' && desired >= 1 && desired <= choiceItems.length) {
+                      matchEl = choiceItems[desired - 1];
+                    }
+
+                    if (matchEl) {
+                      const isSelected =
+                        matchEl.classList.contains('selected') ||
+                        matchEl.classList.contains('active') ||
+                        matchEl.classList.contains('on');
+                      if (!isSelected) {
+                        triggerTap(matchEl);
+                      }
+                      return { reTapped: false, modalClicked: true, clickedTarget: false, clickedChoiceKey: cKey, transitionedToCooldown: false };
+                    }
+                  }
+
+                  // Once all desired choices are marked/clicked, tap confirm/OK button if present
+                  const okBtn = pop.querySelector('.btn-usual-ok, .btn-ok, .btn-confirm, .btn-submit') as HTMLElement | null;
+                  if (
+                    okBtn &&
+                    okBtn.offsetParent !== null &&
+                    !okBtn.classList.contains('disabled') &&
+                    !okBtn.classList.contains('off')
+                  ) {
+                    triggerTap(okBtn);
+                    return { reTapped: true, modalClicked: true, clickedTarget: false, clickedChoiceKey: '', transitionedToCooldown: false };
+                  }
                 }
               }
             }
@@ -1680,24 +2144,35 @@ export class CombatExecutionService {
                 if (isAvail) {
                   const subAvail = typeof container.querySelector === 'function' ? (container.querySelector('.btn-ability-available') as HTMLElement | null) : null;
                   triggerTap(subAvail || container);
-                  return { reTapped: true, transitionedToCooldown: false };
+                  return { reTapped: true, modalClicked: false, clickedTarget: false, clickedChoiceKey: '', transitionedToCooldown: false };
                 }
               }
             }
 
-            return { reTapped: false, transitionedToCooldown: false };
+            return { reTapped: false, modalClicked: false, clickedTarget: false, clickedChoiceKey: '', transitionedToCooldown: false };
           },
           char,
           skill,
           step.targetCharacter,
+          step.skillChoices,
+          step.skillChoiceLabels,
+          Array.from(selectedChoiceKeys),
+          modalTargetClicked,
+          canClickModal,
           needsReTap,
           waitAnimCfg.enabled,
           Math.round(1500 * waitAnimCfg.tickScale)
-        ).catch(() => ({ reTapped: false, transitionedToCooldown: false }));
+        ).catch(() => ({ reTapped: false, modalClicked: false, clickedTarget: false, clickedChoiceKey: '', transitionedToCooldown: false }));
 
         if (tickState.transitionedToCooldown) {
           stateMutatedToCooldown = true;
           break;
+        }
+
+        if (tickState.modalClicked) {
+          lastModalClickAt = Date.now();
+          if (tickState.clickedTarget) modalTargetClicked = true;
+          if (tickState.clickedChoiceKey) selectedChoiceKeys.add(tickState.clickedChoiceKey);
         }
 
         if (tickState.reTapped) {
@@ -1737,17 +2212,44 @@ export class CombatExecutionService {
     if (netRes.resolved || stateMutatedToCooldown) {
       let skillDmg = 0;
       let skillHonors = 0;
+      let skillKilledBattle = false;
       if (netRes.json) {
         skillDmg = CombatResolutionService.extractTurnDamage(netRes.json);
         if (skillDmg > 0 && !this.isSoloQuest()) {
           skillHonors = Math.floor(skillDmg / 100);
           this.ctx.state.currentScore += skillHonors;
         }
+        const skillOutcome = this.deps.combatResolution.recordServerPayloadOutcome(netRes.json, `Skill C${char}S${skill}`);
+        skillKilledBattle = Boolean(skillOutcome.battleEnded || this.ctx.state.serverBattleEnded);
       }
 
+      const choicesNote = Array.isArray(step.skillChoices) && step.skillChoices.length > 0 ? ` [Choices: ${step.skillChoices.join(', ')}]` : '';
       console.log(
-        `[Combat] ⚡ Cast Skill C${char}S${skill}${step.targetCharacter ? ` -> C${step.targetCharacter}` : ''}${skillDisplayName ? ` ("${skillDisplayName}")` : ''}${step.ensureCast ? ' (Verified)' : ''}`
+        `[Combat] ⚡ Cast Skill C${char}S${skill}${step.targetCharacter ? ` -> C${step.targetCharacter}` : ''}${choicesNote}${skillDisplayName ? ` ("${skillDisplayName}")` : ''}${step.ensureCast ? ' (Verified)' : ''}`
       );
+
+      if (skillKilledBattle || this.ctx.state.serverBattleEnded) {
+        this.stepMonitor.recordStepReceipt({
+          runNumber: runNum,
+          stepNumber: stepNum,
+          step,
+          dynamicName: skillDisplayName,
+          status: netRes.resolved ? 'CONFIRMED_NETWORK' : 'CONFIRMED_STATE_MUTATION',
+          verified: true,
+          attempts: Math.max(1, totalAttemptsUsed),
+          durationMs: Date.now() - stepStart,
+          damageDealt: skillDmg,
+          honorsGained: skillHonors,
+          preState,
+          networkConfirmed: netRes.resolved,
+          stateMutated: true,
+          reason: 'Boss defeated by skill (server confirmed)'
+        });
+        console.log(
+          `[Combat] 🏆 Boss defeated by Skill C${char}S${skill} (server confirmed: ${this.ctx.state.serverBattleEndedReason || 'ended'}). Skipping remaining animation...`
+        );
+        return true;
+      }
 
       // 4. Advance CreateJS tweens naturally (WITHOUT forcing stage.gGameStatus.lock = false)
       // so chained animations (e.g. C1S1 Engage unlocking C1S2, or C1S2 Blitz Raid attack) settle cleanly.
@@ -1803,6 +2305,14 @@ export class CombatExecutionService {
         recastTransition: `${recastBefore}->${recastAfter}`
       });
 
+      if (detectVikalaSkill2Form({ abilityName: skillDisplayName || postState.abilityName }) === 'field') {
+        this.ctx.state.utopiaFieldCastTurn = this.ctx.state.currentTurn || 1;
+      }
+      if (detectSelfSkillSeal(skillDisplayName || postState.abilityName)) {
+        if (!this.ctx.state.ulfhedinnCastTurnByChar) this.ctx.state.ulfhedinnCastTurnByChar = {};
+        this.ctx.state.ulfhedinnCastTurnByChar[char] = this.ctx.state.currentTurn || 1;
+      }
+
       await this.deps.combatResolution.getAndLogEnemyHp(`C${char}S${skill} Cast`);
       return true;
     }
@@ -1844,10 +2354,14 @@ export class CombatExecutionService {
     return false;
   }
 
+  // [Fixed] Bagian ini mengatur eksekusi summon manual, tracking Triple Zero, dan short-circuit animasi boss mati.
+  // Verifikasi: tests/unit/combat-outcome.test.ts, tests/unit/triple-zero.test.ts
   /**
    * Uses a summon card from the summon tray.
    */
   public async handleSummon(step: WorkflowStep): Promise<boolean> {
+    await this.yieldIfUserIntervening();
+    if (this.ctx.state.stopRequested) return false;
     const stepStart = Date.now();
     const runNum = (this.ctx.state.totalCompletedRuns || 0) + 1;
     const stepNum = this.ctx.state.activeStepNum || 1;
@@ -1858,6 +2372,33 @@ export class CombatExecutionService {
     // 1. Dismiss any open ability drawers or popups so summon controls are active
     await this.deps.combatResolution.dismissCombatDrawersAndPopups();
     await this.deps.combatResolution.waitForCombatInputReady(isTurbo ? 800 : 2500);
+
+    // Wait briefly until summon button and summon state finish hydrating right after battle mount
+    const summonHydrateStart = Date.now();
+    const summonHydrateTimeout = isTurbo ? 1200 : 2800;
+    while (Date.now() - summonHydrateStart < summonHydrateTimeout) {
+      if (this.ctx.state.stopRequested) return false;
+      if (await this.deps.combatResolution.isBattleEnded()) break;
+      const summonReady = await this.page.evaluate(() => {
+        const stage = (window as any).stage;
+        const gStatus = stage?.gGameStatus;
+        const pJsn = stage?.pJsnData;
+        const isLocked = Boolean(gStatus?.lock || gStatus?.btn_lock || gStatus?.attacking);
+        const summonBtn = document.querySelector('.btn-command-summon') as HTMLElement | null;
+        const hasSummonBtn = Boolean(summonBtn && summonBtn.offsetWidth > 0);
+        const hasSummonData = Boolean(
+          gStatus?.summon ||
+          pJsn?.summon ||
+          gStatus?.supporter ||
+          pJsn?.supporter ||
+          document.querySelector('.lis-summon')
+        );
+        return !isLocked && hasSummonBtn && hasSummonData;
+      }).catch(() => true);
+      if (summonReady) break;
+      await new Promise(r => setTimeout(r, 60));
+    }
+
     const preState = await this.stepMonitor.captureCombatSnapshot({ summonSlot: slot });
 
     if (await this.deps.combatResolution.isBattleEnded()) {
@@ -1907,10 +2448,61 @@ export class CombatExecutionService {
         const s: any = (resolvedSlot === 6 && (gStatus?.supporter || stage?.pJsnData?.supporter))
           ? (gStatus?.supporter || stage?.pJsnData?.supporter)
           : (summonsList.find((item: any) => Number(item?.pos) === resolvedSlot) || summonsList[sIdx]);
+        const allDomSummons = Array.from(document.querySelectorAll('.prt-summon-list .lis-summon, .lis-summon')) as HTMLElement[];
+        const domEl = (
+          (resolvedSlot === 6
+            ? document.querySelector('.lis-summon.supporter, .lis-summon[pos="6"]')
+            : document.querySelector(`.lis-summon[pos="${resolvedSlot}"]`)) ||
+          allDomSummons[resolvedSlot - 1]
+        ) as HTMLElement | null;
+        const domRecastAttr = domEl?.getAttribute('summon-recast') || domEl?.getAttribute('recast') || '';
+        const domUnavailable = Boolean(
+          domEl &&
+          (
+            domEl.classList.contains('btn-summon-unavailable') ||
+            domEl.classList.contains('off') ||
+            domEl.classList.contains('disabled') ||
+            (domRecastAttr !== '' && domRecastAttr !== '0')
+          ) &&
+          !domEl.classList.contains('btn-summon-available') &&
+          !domEl.classList.contains('on')
+        );
         if (s) {
           const recast = String(s.recast ?? '');
-          const isReady = (recast === '0' || recast === '') && s.available_flag !== 0 && s.available_flag !== false;
-          return { found: true, isReady, recast, name: s.name || '', summonId: String(s.id || ''), resolvedSlot };
+          let isReady = !domUnavailable && (recast === '0' || recast === '') && s.available_flag !== 0 && s.available_flag !== false;
+          let resolvedRecast = domUnavailable && (recast === '0' || recast === '') ? (domRecastAttr || 'unavailable') : recast;
+          const sImg = String(s.image_id || domEl?.querySelector('img')?.getAttribute('src') || '');
+          const isTz =
+            String(s.id || '').includes('2040425000') ||
+            sImg.includes('2040425000') ||
+            /triple\s*zero|トリプルゼロ|\b000\b/i.test(String(s.name || ''));
+          if (isTz && isReady) {
+            const rawPl = gStatus?.player?.param || stage?.pJsnData?.player?.param;
+            const pls = Array.isArray(rawPl) ? rawPl : (rawPl ? Object.values(rawPl) : []);
+            const mcBuffs = pls[0]?.condition?.buff;
+            const bList = Array.isArray(mcBuffs) ? mcBuffs : (mcBuffs ? Object.values(mcBuffs) : []);
+            let wingStacks = 0;
+            for (const b of bList) {
+              const st = String((b as any)?.status || '');
+              const mw = st.match(/^774[12]_(\d+)$/);
+              if (mw) {
+                wingStacks = Number(mw[1]);
+                break;
+              }
+            }
+            if (wingStacks < 12) {
+              isReady = false;
+              resolvedRecast = 'wings<12';
+            }
+          }
+          return {
+            found: true,
+            isReady,
+            recast: resolvedRecast,
+            name: s.name || '',
+            summonId: String(s.id || ''),
+            resolvedSlot,
+          };
         }
       }
 
@@ -1975,20 +2567,45 @@ export class CombatExecutionService {
         await this.deps.combatResolution.dismissCombatDrawersAndPopups();
       }
 
-      // 2. Open summon tray if not already fanned out (when closed/stacked, pos="2" is only ~5px right of pos="1")
-      let isSummonOpen = await this.page.evaluate(() => {
-        const c1 = document.querySelector('.lis-summon[pos="1"]') as HTMLElement | null;
-        const c2 = document.querySelector('.lis-summon[pos="2"]') as HTMLElement | null;
-        if (c1 && c2) {
-          const r1 = c1.getBoundingClientRect();
-          const r2 = c2.getBoundingClientRect();
-          return r1.width > 0 && r2.width > 0 && (r2.left - r1.left) >= 35;
-        }
-        return !!document.querySelector('.prt-command-summon.summon-on, .btn-command-summon.summon-on');
-      }).catch(() => false);
+      // 2. Open summon tray and verify the target card (including Slot 6 supporter) finished fanning out
+      const checkSummonTrayOpen = async (targetSlot: number): Promise<boolean> => {
+        const geom = await this.page.evaluate((tSlot: number) => {
+          const tray = document.querySelector('.prt-command-summon, .btn-command-summon') as HTMLElement | null;
+          const c1 = document.querySelector('.lis-summon[pos="1"]') as HTMLElement | null;
+          const c2 = document.querySelector('.lis-summon[pos="2"]') as HTMLElement | null;
+          const allDom = Array.from(document.querySelectorAll('.prt-summon-list .lis-summon, .lis-summon')) as HTMLElement[];
+          const tEl = (
+            (tSlot === 6
+              ? document.querySelector('.lis-summon.supporter, .lis-summon[pos="6"], .lis-summon[pos="supporter"]')
+              : document.querySelector(`.lis-summon[pos="${tSlot}"]`)) ||
+            allDom[tSlot - 1]
+          ) as HTMLElement | null;
+          const r1 = c1 ? c1.getBoundingClientRect() : null;
+          const r2 = c2 ? c2.getBoundingClientRect() : null;
+          const rt = tEl ? tEl.getBoundingClientRect() : null;
+          return {
+            hasSummonOnClass: Boolean(
+              document.querySelector('.prt-command-summon.summon-on, .btn-command-summon.summon-on') ||
+              tray?.classList?.contains('summon-on')
+            ),
+            slot1Left: r1 ? r1.left : 0,
+            slot1Width: r1 ? r1.width : 0,
+            slot2Left: r2 ? r2.left : 0,
+            slot2Width: r2 ? r2.width : 0,
+            targetLeft: rt ? rt.left : undefined,
+            targetWidth: rt ? rt.width : undefined
+          };
+        }, targetSlot).catch(() => null);
+        if (!geom) return false;
+        return isSummonCardFannedOut({ ...geom, targetSlot });
+      };
+
+      let isSummonOpen = await checkSummonTrayOpen(slot);
 
       if (!isSummonOpen) {
-        for (let openTry = 1; openTry <= 3 && !isSummonOpen; openTry++) {
+        for (let openTry = 1; openTry <= 4 && !isSummonOpen; openTry++) {
+          await this.deps.combatResolution.waitForCombatInputReady(isTurbo ? 350 : 650);
+
           const hadOpenDrawer = await this.page.evaluate(() => {
             const tray = document.querySelector('.prt-command-summon') as HTMLElement;
             if (tray && tray.classList.contains('summon-on') && tray.offsetParent !== null) return false;
@@ -2011,25 +2628,29 @@ export class CombatExecutionService {
             await humanizedClick(this.page, summonTrayBtn).catch(() => null);
             await new Promise(r => setTimeout(r, isTurbo ? 120 : 200));
             await summonTrayBtn.evaluate((el: any) => {
-              const tray = document.querySelector('.prt-command-summon') as HTMLElement;
-              const slotEl = document.querySelector('.lis-summon') as HTMLElement;
-              if ((tray && tray.classList.contains('summon-on')) || (slotEl && slotEl.offsetParent !== null && slotEl.offsetWidth > 0)) return;
+              const tray = document.querySelector('.prt-command-summon') as HTMLElement | null;
+              const c1 = document.querySelector('.lis-summon[pos="1"]') as HTMLElement | null;
+              const c2 = document.querySelector('.lis-summon[pos="2"]') as HTMLElement | null;
+              const spreadOpen = Boolean(
+                c1 &&
+                c2 &&
+                c1.getBoundingClientRect().width > 0 &&
+                c2.getBoundingClientRect().width > 0 &&
+                c2.getBoundingClientRect().left - c1.getBoundingClientRect().left >= 35
+              );
+              if (spreadOpen || tray?.classList.contains('summon-on')) return;
               const $ = (window as any).$ || (window as any).Zepto;
               if ($) $(el).trigger('tap');
               else el.click();
             }).catch(() => null);
           }
 
-          isSummonOpen = await this.page.waitForFunction(() => {
-            const c1 = document.querySelector('.lis-summon[pos="1"]') as HTMLElement | null;
-            const c2 = document.querySelector('.lis-summon[pos="2"]') as HTMLElement | null;
-            if (c1 && c2) {
-              const r1 = c1.getBoundingClientRect();
-              const r2 = c2.getBoundingClientRect();
-              return r1.width > 0 && r2.width > 0 && (r2.left - r1.left) >= 35;
-            }
-            return !!document.querySelector('.prt-command-summon.summon-on, .btn-command-summon.summon-on');
-          }, { timeout: isTurbo ? 700 : 1400 }).then(() => true).catch(() => false);
+          const openDeadline = Date.now() + (isTurbo ? 750 : 1400);
+          while (Date.now() < openDeadline) {
+            isSummonOpen = await checkSummonTrayOpen(slot);
+            if (isSummonOpen) break;
+            await new Promise(r => setTimeout(r, 50));
+          }
         }
         // Let the summon tray slide-in transition finish and prevent horizontal viewport shift
         if (isSummonOpen) {
@@ -2038,6 +2659,15 @@ export class CombatExecutionService {
             if (window.scrollX !== 0) window.scrollTo(0, window.scrollY);
           }).catch(() => null);
         }
+      }
+
+      if (!isSummonOpen) {
+        if (summonAttempt < maxSummonAttempts) {
+          console.warn(`[Enforcer] Summon tray did not open for slot ${slot} on attempt ${summonAttempt}/${maxSummonAttempts}; retrying...`);
+          await new Promise(r => setTimeout(r, isTurbo ? 150 : 280));
+          continue;
+        }
+        break;
       }
 
       // 3. Locate EXACT target summon slot button.
@@ -2086,7 +2716,6 @@ export class CombatExecutionService {
         }
 
         const targetNet = step.waitForNetwork || 'summon_result.json';
-        const netPromise = this.deps.combatResolution.waitForNetworkResponseAndPayload(targetNet, isTurbo ? 2500 : 4500);
 
         // Tap the exact summon card by summon-id / img src / pos attribute directly in DOM
         const tappedCardInfo = await this.page.evaluate(
@@ -2131,10 +2760,9 @@ export class CombatExecutionService {
         if (tappedCardInfo.tapped) {
           console.log(`[Combat] 🔮 Selected summon card pos=${tappedCardInfo.pos || slot}${tappedCardInfo.matchedById ? ' (ID matched)' : ''}${summonDisplayName ? ` -> "${summonDisplayName}"` : ''}`);
         }
-        await new Promise(r => setTimeout(r, isTurbo ? 160 : 260));
 
-        // Fallback to real click ONLY if Zepto tap did not open the summon detail popup (check rect/display, NOT offsetParent which is null for position:fixed)
-        const popupOpenedByTap = await this.page.evaluate(() => {
+        // Wait dynamically for popup render before resorting to physical click fallback (prevents double-tap collision under lag)
+        const popupOpenedByTap = await this.page.waitForFunction(() => {
           const pop = (
             document.querySelector('.pop-summon-detail') ||
             document.querySelector('.pop-usual.pop-show') ||
@@ -2144,10 +2772,11 @@ export class CombatExecutionService {
           const style = window.getComputedStyle(pop);
           const rect = pop.getBoundingClientRect();
           return style.display !== 'none' && style.visibility !== 'hidden' && rect.height > 0;
-        }).catch(() => false);
-        if (!popupOpenedByTap) {
+        }, { timeout: isTurbo ? 450 : 750 }).then(() => true).catch(() => false);
+
+        if (!popupOpenedByTap && (await checkSummonTrayOpen(slot))) {
           await humanizedClick(this.page, summonSlot).catch(() => null);
-          await new Promise(r => setTimeout(r, isTurbo ? 140 : 220));
+          await new Promise(r => setTimeout(r, isTurbo ? 180 : 280));
         }
 
         // 4. Verify the opened summon detail popup matches the intended summon before clicking Call/OK
@@ -2189,16 +2818,7 @@ export class CombatExecutionService {
           { visible: true, timeout: isTurbo ? 1200 : 2500 }
         ).catch(() => null);
 
-        if (okBtn) {
-          await humanizedClick(this.page, okBtn).catch(() => null);
-          await new Promise(r => setTimeout(r, isTurbo ? 100 : 180));
-          await okBtn.evaluate((el: any) => {
-            if (el.offsetParent === null) return;
-            const $ = (window as any).$ || (window as any).Zepto;
-            if ($) $(el).trigger('tap');
-            else el.click();
-          }).catch(() => null);
-        } else {
+        if (!okBtn) {
           await this.deps.combatResolution.dismissCombatDrawersAndPopups();
           if (summonAttempt < maxSummonAttempts) {
             console.warn(`[Enforcer] Summon slot ${slot} detail popup did not open on attempt ${summonAttempt}/${maxSummonAttempts}; retrying...`);
@@ -2225,6 +2845,21 @@ export class CombatExecutionService {
           return false;
         }
 
+        // Arm network listener right before dispatching Call so popup-open failures never leak listeners
+        const netPromise = this.deps.combatResolution.waitForNetworkResponseAndPayload(targetNet, isTurbo ? 3000 : 5000);
+        await humanizedClick(this.page, okBtn).catch(() => null);
+        await new Promise(r => setTimeout(r, isTurbo ? 130 : 200));
+        await okBtn.evaluate((el: any) => {
+          const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+          const style = window.getComputedStyle(el);
+          if (el.offsetParent === null || style.display === 'none' || style.visibility === 'hidden' || (rect && rect.height <= 0)) {
+            return;
+          }
+          const $ = (window as any).$ || (window as any).Zepto;
+          if ($) $(el).trigger('tap');
+          else el.click();
+        }).catch(() => null);
+
         console.log(`[Combat] 🔮 Invoked Summon Slot ${slot}. Awaiting resolution...`);
         const netRes = await netPromise;
 
@@ -2242,6 +2877,33 @@ export class CombatExecutionService {
           if (summonDmg > 0) {
             summonHonors = Math.floor(summonDmg / 100);
             this.ctx.state.currentScore += summonHonors;
+          }
+
+          const summonOutcome = this.deps.combatResolution.recordServerPayloadOutcome(netRes.json, `Summon Slot ${slot}`);
+          if (summonOutcome.battleEnded || this.ctx.state.serverBattleEnded) {
+            this.stepMonitor.recordStepReceipt({
+              runNumber: runNum,
+              stepNumber: stepNum,
+              step,
+              dynamicName: summonDisplayName,
+              status: netRes.resolved ? 'CONFIRMED_NETWORK' : 'CONFIRMED_STATE_MUTATION',
+              verified: true,
+              attempts: summonAttempt,
+              durationMs: Date.now() - stepStart,
+              damageDealt: summonDmg,
+              honorsGained: summonHonors,
+              preState,
+              networkConfirmed: netRes.resolved,
+              stateMutated: true,
+              reason: 'Boss defeated by summon (server confirmed)'
+            });
+            if (isTripleZeroIdentity({ id: jsSummonCheck.summonId, name: summonDisplayName })) {
+              this.ctx.state.tripleZeroCallsThisBattle = (this.ctx.state.tripleZeroCallsThisBattle || 0) + 1;
+            }
+            console.log(
+              `[Combat] 🏆 Boss defeated by Summon Slot ${slot} (server confirmed: ${summonOutcome.reason || this.ctx.state.serverBattleEndedReason || 'ended'}). Skipping remaining animation...`
+            );
+            return true;
           }
         }
 
@@ -2276,6 +2938,51 @@ export class CombatExecutionService {
         }
 
         await this.deps.combatResolution.waitForCombatInputReady(isTurbo ? 350 : 1500);
+
+        if (!netRes.resolved && !this.ctx.state.serverBattleEnded && !(await this.deps.combatResolution.isBattleEnded())) {
+          const summonMutated = await this.page.evaluate((targetSlot: number, prevRecast: string) => {
+            const stage = (window as any).stage;
+            const gStatus = stage?.gGameStatus;
+            if (gStatus && (gStatus.summon_enable === 0 || gStatus.summon_enable === false)) return true;
+            const sumBtn = document.querySelector('.btn-command-summon') as HTMLElement | null;
+            if (sumBtn && sumBtn.classList.contains('summon-off')) return true;
+            const rawSum = gStatus?.summon || stage?.pJsnData?.summon;
+            const sList = rawSum ? (Array.isArray(rawSum) ? rawSum : Object.values(rawSum)) : [];
+            const sObj: any = targetSlot === 6
+              ? (gStatus?.supporter || stage?.pJsnData?.supporter)
+              : (sList.find((x: any) => Number(x?.pos) === targetSlot) || sList[targetSlot - 1]);
+            const curRecast = sObj && sObj.recast !== undefined ? String(sObj.recast) : '';
+            if (curRecast !== '' && curRecast !== '0' && curRecast !== prevRecast) return true;
+            return false;
+          }, slot, preState.recast || '0').catch(() => false);
+
+          if (!summonMutated && summonDmg === 0) {
+            await this.deps.combatResolution.dismissCombatDrawersAndPopups();
+            if (summonAttempt < maxSummonAttempts) {
+              console.warn(`[Enforcer] Summon slot ${slot} cast not acknowledged by server on attempt ${summonAttempt}/${maxSummonAttempts}; retrying...`);
+              await new Promise(r => setTimeout(r, isTurbo ? 150 : 280));
+              continue;
+            }
+            if (!step.optional) {
+              this.stepMonitor.recordStepReceipt({
+                runNumber: runNum,
+                stepNumber: stepNum,
+                step,
+                dynamicName: summonDisplayName,
+                status: 'FAILED_TIMEOUT',
+                verified: false,
+                attempts: summonAttempt,
+                durationMs: Date.now() - stepStart,
+                preState,
+                networkConfirmed: false,
+                stateMutated: false,
+                reason: `Summon slot ${slot} unacknowledged after Click`
+              });
+              return false;
+            }
+          }
+        }
+
         const postState = await this.stepMonitor.captureCombatSnapshot({ summonSlot: slot });
         const recastBefore = preState.recast || '0';
         const recastAfter = postState.recast || (netRes.resolved ? 'cast' : '0');
@@ -2297,6 +3004,13 @@ export class CombatExecutionService {
           stateMutated: recastAfter !== recastBefore || summonDmg > 0,
           recastTransition: `${recastBefore}->${recastAfter}`
         });
+
+        if (
+          (netRes.resolved || recastAfter !== recastBefore || summonDmg > 0) &&
+          isTripleZeroIdentity({ id: jsSummonCheck.summonId, name: summonDisplayName || postState.abilityName })
+        ) {
+          this.ctx.state.tripleZeroCallsThisBattle = (this.ctx.state.tripleZeroCallsThisBattle || 0) + 1;
+        }
 
         await this.deps.combatResolution.getAndLogEnemyHp(`Summon Slot ${slot}`);
         return true;
@@ -2340,6 +3054,7 @@ export class CombatExecutionService {
   }
 
 
+  // Bagian ini mengatur kontrol tombol Auto, Guard, dan loop Smart Full Auto per turn.
   /**
    * Toggles native GBF Full Auto / Semi Auto.
    * When `step.timeoutMs > 10000` is provided, waits patiently until the battle concludes
@@ -2492,12 +3207,15 @@ export class CombatExecutionService {
     const bluePotionThreshold = step.bluePotionHpThreshold ?? 0.50;
     const greenPotionThreshold = step.greenPotionHpThreshold ?? 0.45;
     const tacticalMode = step.tacticalSkillsMode ?? (step.skillsTurn1Only === true ? 'turn1_only' : 'smart');
+    const tripleZeroSmart = step.tripleZeroSmart !== false;
+    const tripleZeroBlackWingMinBuffs = Math.max(1, Number(step.tripleZeroBlackWingMinBuffs ?? DEFAULT_TRIPLE_ZERO_BLACK_WING_MIN_BUFFS) || DEFAULT_TRIPLE_ZERO_BLACK_WING_MIN_BUFFS);
+    const vikalaHoldUtopiaTurns = step.vikalaHoldUtopiaTurns !== undefined ? Math.max(0, Number(step.vikalaHoldUtopiaTurns) || 0) : 2;
 
     let bluePotionExhausted = false;
     let greenPotionExhausted = false;
 
     console.log(
-      `[Workflow] ⚡ [Run ${runNumber}] Initiating Methodological Tactical Auto (max turns: ${maxTurns}, mode: ${tacticalMode}, autoPotion: ${autoPotionEnabled ? `ON [Blue<${Math.round(bluePotionThreshold * 100)}%, Green<${Math.round(greenPotionThreshold * 100)}%]` : 'OFF'}, post-attack wait: ${delayAfterAttack}ms)...`
+      `[Workflow] ⚡ [Run ${runNumber}] Initiating Methodological Tactical Auto (max turns: ${maxTurns}, mode: ${tacticalMode}, tripleZero: ${tripleZeroSmart ? `SMART (BlackWing>=${tripleZeroBlackWingMinBuffs} buff/Omen)` : 'OFF'}, autoPotion: ${autoPotionEnabled ? `ON [Blue<${Math.round(bluePotionThreshold * 100)}%, Green<${Math.round(greenPotionThreshold * 100)}%]` : 'OFF'}, post-attack wait: ${delayAfterAttack}ms)...`
     );
 
     for (let turn = 1; turn <= maxTurns; turn++) {
@@ -2512,42 +3230,105 @@ export class CombatExecutionService {
       await this.deps.combatResolution.waitForCombatInputReady(6000);
       if (await this.deps.combatResolution.isBattleEnded()) return true;
 
-      // 1. Check Plain Damage Omen
+      if (turn === 1 && !this.ctx.state.raidStickerSentThisBattle) {
+        await this.sendBattleStartRaidSticker();
+      }
+
+      let summonUsedThisTurn = false;
+
+      // 1. Check Plain Damage Omen (Priority summon: Beelzebub)
+      await this.yieldIfUserIntervening();
+      if (this.ctx.state.stopRequested) return false;
       const omenActive = await this.isPlainDamageOmenActive();
       if (omenActive) {
         console.log(`[Workflow] ⚠️ Omen detected: [Deal 1,000,000 Plain Damage]! Checking Beelzebub summon...`);
         const bubsCalled = await this.executeBeelzebubSummonIfAvailable();
         if (bubsCalled) {
+          summonUsedThisTurn = true;
           console.log(`[Workflow] 🎉 Beelzebub summon cast! Plain Damage omen canceled.`);
           await this.deps.combatResolution.waitForCombatInputReady(5000);
           if (await this.deps.combatResolution.isBattleEnded()) return true;
         }
       }
 
-      // 2. Quick summon call on Turn 1 if available
-      if (turn === 1 && step.quickSummon !== false) {
+      // 2. Quick summon call on Turn 1 if available (holds if Quick Summon is Triple Zero in Black Wing phase)
+      let tzPreState = tripleZeroSmart && !summonUsedThisTurn ? await this.inspectTripleZeroState() : null;
+      if (turn === 1 && step.quickSummon !== false && !summonUsedThisTurn) {
         const qsReady = await this.page.evaluate(() => {
           const btn = document.querySelector('.btn-quick-summon.qs-ready') as HTMLElement;
           return !!(btn && btn.offsetParent !== null && !btn.classList.contains('disabled'));
         }).catch(() => false);
         if (qsReady) {
-          console.log(`[Workflow] [Turn ${turn}] Invoking Quick Summon...`);
-          await this.handleQuickCall({ code: 'quick_call', waitForNetwork: 'summon_result.json' });
-          await logNormalDelay(150, 0.1);
+          const holdQuickTz = Boolean(
+            tripleZeroSmart &&
+            tzPreState?.isQuickSummon &&
+            (tzPreState.nextWing === 'black' || !tzPreState.isReady || (tzPreState.wingStacks ?? 0) < 12)
+          );
+          if (holdQuickTz) {
+            const holdReason = (tzPreState?.wingStacks ?? 0) < 12
+              ? `stack Wing MC baru ${tzPreState?.wingStacks ?? 0}/12`
+              : tzPreState?.nextWing === 'black'
+                ? `Black Wing / Call #${tzPreState!.nextCallNumber} menunggu semua skill selesai`
+                : 'belum siap di-summon';
+            console.log(`[Workflow] [Turn ${turn}] ⏳ Quick Summon Triple Zero ditahan (${holdReason}).`);
+          } else {
+            console.log(`[Workflow] [Turn ${turn}] Invoking Quick Summon...`);
+            const qsOk = await this.handleQuickCall({ code: 'quick_call', waitForNetwork: 'summon_result.json' });
+            if (qsOk) {
+              summonUsedThisTurn = true;
+            }
+            await logNormalDelay(150, 0.1);
+            if (await this.deps.combatResolution.isBattleEnded()) return true;
+          }
         }
       }
 
+      // 2b. Triple Zero White Wing (calls 1, 3, 5...): always cast when ready and no priority summon was invoked first
+      if (tripleZeroSmart && !summonUsedThisTurn) {
+        if (!tzPreState) tzPreState = await this.inspectTripleZeroState();
+        const preDecision = evaluateTripleZeroDecision({
+          enabled: tripleZeroSmart,
+          phase: 'pre_skills',
+          found: tzPreState.found,
+          isReady: tzPreState.isReady,
+          summonUsedThisTurn,
+          wingStacks: tzPreState.wingStacks,
+          mcBuffsInspected: tzPreState.mcBuffsInspected,
+          nextWing: tzPreState.nextWing,
+          nextCallNumber: tzPreState.nextCallNumber,
+          hasActiveOmen: false,
+          enemyBuffCount: 0,
+          minEnemyBuffs: tripleZeroBlackWingMinBuffs,
+        });
+        if (preDecision.shouldCall) {
+          console.log(
+            `[Workflow] [Turn ${turn}] 🕊️ Triple Zero White Wing (Call #${tzPreState.nextCallNumber}) dipanggil (${preDecision.reason}).`
+          );
+          const called = await this.invokeTripleZeroSummon(tzPreState.slot, tzPreState.isQuickSummonReady);
+          if (called) {
+            summonUsedThisTurn = true;
+            await logNormalDelay(150, 0.1);
+          }
+        }
+      }
+
+      if (await this.deps.combatResolution.isBattleEnded()) return true;
+
       // 3. Tactical skills execution (free heal skills fire BEFORE spending limited potions)
+      await this.yieldIfUserIntervening();
+      if (this.ctx.state.stopRequested) return false;
       const shouldCastSkills = tacticalMode === 'smart' || (tacticalMode === 'turn1_only' && turn === 1);
       if (shouldCastSkills) {
-        await this.executeTacticalReadySkills(targetChars, healHpThreshold, minHealHpThreshold, turn);
+        await this.executeTacticalReadySkills(targetChars, healHpThreshold, minHealHpThreshold, turn, vikalaHoldUtopiaTurns);
       }
 
       if (await this.deps.combatResolution.isBattleEnded()) return true;
 
       // 3b. Automatic Green/Blue Potion Emergency Heal (strictly skips Zombified / Strong Armed; never uses Full Elixir)
+      await this.yieldIfUserIntervening();
+      if (this.ctx.state.stopRequested) return false;
       if (autoPotionEnabled && ((!bluePotionExhausted && allowBluePotion) || (!greenPotionExhausted && allowGreenPotion))) {
-        const hpSnap = await this.page.evaluate((blueT: number) => {
+        const hpSnap = await this.page.evaluate((blueT: number, antiHealIdList: string[]) => {
           const stage = (window as any).stage;
           const rawPlayers = stage?.gGameStatus?.player?.param || stage?.pJsnData?.player?.param;
           const players = Array.isArray(rawPlayers) ? rawPlayers : (rawPlayers ? Object.values(rawPlayers) : []);
@@ -2571,14 +3352,14 @@ export class CombatExecutionService {
 
             const debuffs = Array.isArray(p?.condition?.debuff) ? p.condition.debuff : [];
             const isZombie = debuffs.some((d: any) => {
-              const st = String(d?.status || '');
               const nm = String(d?.name || '').toLowerCase();
-              return st === '1263' || st === '1397' || nm.includes('zombi') || nm.includes('ゾンビ') || nm.includes('undead') || nm.includes('アンデッド');
+              return nm.includes('zombi') || nm.includes('ゾンビ') || nm.includes('undead') || nm.includes('アンデッド');
             });
             const isStrongArmed = debuffs.some((d: any) => {
-              const st = String(d?.status || '');
+              const st = String(d?.status || '').trim();
+              const baseSt = st.split('_')[0];
               const nm = String(d?.name || '').toLowerCase();
-              return st === '1097' || nm.includes('strong armed') || nm.includes('強圧');
+              return baseSt === '1012' || antiHealIdList.includes(baseSt) || nm.includes('strong armed') || nm.includes('強圧');
             });
             if (isZombie) hasAnyZombie = true;
             if (!isZombie && !isStrongArmed) {
@@ -2599,7 +3380,7 @@ export class CombatExecutionService {
             lowestRatio,
             eligibleCount,
           };
-        }, bluePotionThreshold).catch(() => null);
+        }, bluePotionThreshold, Array.from(StatusCatalogService.getStatusIdsByEffectTag('anti_heal'))).catch(() => null);
 
         if (hpSnap && hpSnap.eligibleCount > 0) {
           let healedThisTurn = false;
@@ -2640,6 +3421,109 @@ export class CombatExecutionService {
               console.log(`[Combat] ℹ️ [Turn ${turn}] Green Potion exhausted for this battle.`);
             }
           }
+
+          // 3b-ii. Proactive potion using learned Boss Intel before crossing lethal HP triggers or full-diamond CT
+          if (
+            !healedThisTurn &&
+            ((!bluePotionExhausted && allowBluePotion && !hpSnap.hasAnyZombie) || (!greenPotionExhausted && allowGreenPotion))
+          ) {
+            const bossSnap = await this.page.evaluate(() => {
+              const stage = (window as any).stage;
+              const rawBosses = stage?.gGameStatus?.boss?.param || stage?.pJsnData?.boss?.param || [];
+              const bosses = Array.isArray(rawBosses) ? rawBosses : Object.values(rawBosses || {});
+              const b = bosses.find((x: any) => x && Number(x.hp) > 0) || bosses[0];
+              if (!b) return null;
+              const nameObj = b.name;
+              const name = typeof nameObj === 'object' && nameObj ? String(nameObj.en || nameObj.ja || '').trim() : String(nameObj || '').trim();
+              const hpMax = Math.max(1, Number(b.hpmax) || 1);
+              const hpPct = Math.round((Number(b.hp || 0) / hpMax) * 100);
+              const recast = b.recast !== undefined && b.recast !== null ? Number(b.recast) : -1;
+              const recastMax = b.recastmax !== undefined && b.recastmax !== null ? Number(b.recastmax) : 0;
+              const flag = b.modeflag ?? b.mode_flag ?? b.mode;
+              const mode = flag === 2 || flag === '2' ? 'overdrive' : flag === 3 || flag === '3' ? 'break' : 'normal';
+              const rawPlayers = stage?.gGameStatus?.player?.param || stage?.pJsnData?.player?.param || [];
+              const players = Array.isArray(rawPlayers) ? rawPlayers.slice(0, 4) : Object.values(rawPlayers || {}).slice(0, 4);
+              let minHp = Infinity;
+              let minPos = -1;
+              let dangerCount = 0;
+              players.forEach((p: any, i: number) => {
+                if (!p || p.alive === 0) return;
+                const cur = Number(p.hp || 0);
+                if (cur > 0 && cur < minHp) {
+                  minHp = cur;
+                  minPos = p.pos !== undefined ? Number(p.pos) : i;
+                }
+              });
+              return { name, hpPct, recast, recastMax, mode, minHp, minPos, dangerCount, players: players.map((p: any) => Number(p?.hp || 0)) };
+            }).catch(() => null);
+
+            if (bossSnap && bossSnap.name && bossSnap.minPos !== -1) {
+              const intel = BossIntelService.getProfile(bossSnap.name);
+              const upcoming = BossIntelService.findUpcomingLethalTrigger(
+                intel,
+                bossSnap.hpPct,
+                bossSnap.recast,
+                bossSnap.recastMax,
+                bossSnap.mode as any
+              );
+              if (upcoming && upcoming.avgMaxCharHpDrop > 0) {
+                const dangerSlots = bossSnap.players.filter((hpVal: number) => hpVal > 0 && hpVal <= upcoming.avgMaxCharHpDrop * 1.05).length;
+                if (dangerSlots >= 2 && allowBluePotion && !bluePotionExhausted && !hpSnap.hasAnyZombie) {
+                  console.log(
+                    `[Combat] 🧠 Boss Intel [Turn ${turn}]: Mendekati "${upcoming.attackName}" (est. -${upcoming.avgMaxCharHpDrop.toLocaleString()} HP). Minum Blue Potion pencegahan...`
+                  );
+                  const res = await this.useBattlePotion('blue');
+                  if (res === 'OUT_OF_STOCK') bluePotionExhausted = true;
+                } else if (dangerSlots >= 1 && allowGreenPotion && !greenPotionExhausted && bossSnap.minHp <= upcoming.avgMaxCharHpDrop * 1.05) {
+                  console.log(
+                    `[Combat] 🧠 Boss Intel [Turn ${turn}]: Mendekati "${upcoming.attackName}" (est. -${upcoming.avgMaxCharHpDrop.toLocaleString()} HP). Minum Green Potion di Slot ${bossSnap.minPos + 1}...`
+                  );
+                  const res = await this.useBattlePotion('green', bossSnap.minPos);
+                  if (res === 'OUT_OF_STOCK') greenPotionExhausted = true;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (await this.deps.combatResolution.isBattleEnded()) return true;
+
+      // 3c. Triple Zero Black Wing (calls 2, 4, 6...): evaluated ONLY AFTER all character skills have finished
+      await this.yieldIfUserIntervening();
+      if (this.ctx.state.stopRequested) return false;
+      if (tripleZeroSmart && !summonUsedThisTurn) {
+        const tzPostState = await this.inspectTripleZeroState();
+        if (tzPostState.found && tzPostState.isReady && tzPostState.nextWing === 'black') {
+          const threatSnap = await this.inspectEnemyOmenAndBuffs();
+          const postDecision = evaluateTripleZeroDecision({
+            enabled: tripleZeroSmart,
+            phase: 'post_skills',
+            found: tzPostState.found,
+            isReady: tzPostState.isReady,
+            summonUsedThisTurn,
+            wingStacks: tzPostState.wingStacks,
+            mcBuffsInspected: tzPostState.mcBuffsInspected,
+            nextWing: tzPostState.nextWing,
+            nextCallNumber: tzPostState.nextCallNumber,
+            hasActiveOmen: threatSnap.hasActiveOmen,
+            enemyBuffCount: threatSnap.enemyBuffCount,
+            minEnemyBuffs: tripleZeroBlackWingMinBuffs,
+          });
+          if (postDecision.shouldCall) {
+            console.log(
+              `[Workflow] [Turn ${turn}] 🖤 Triple Zero Black Wing (Call #${tzPostState.nextCallNumber}) dipanggil setelah semua skill selesai (${postDecision.reason}).`
+            );
+            const called = await this.invokeTripleZeroSummon(tzPostState.slot, tzPostState.isQuickSummonReady);
+            if (called) {
+              summonUsedThisTurn = true;
+              await logNormalDelay(150, 0.1);
+            }
+          } else {
+            console.log(
+              `[Workflow] [Turn ${turn}] ⏳ Menahan Triple Zero Black Wing (Call #${tzPostState.nextCallNumber}): ${postDecision.reason}.`
+            );
+          }
         }
       }
 
@@ -2676,6 +3560,8 @@ export class CombatExecutionService {
     return true;
   }
 
+  // [Fixed] Bagian ini mengatur prioritas skill taktis Smart Full Auto (Ulfhedinn C1 terakhir,
+  // Vikala Utopia, Battleheart Lvl 5, Rat Shine Hype Lvl 4). Verifikasi: tests/unit/tactical-skill.test.ts
   /**
    * Methodological Tactical Skill Engine for Granblue Fantasy.
    */
@@ -2683,346 +3569,610 @@ export class CombatExecutionService {
     targetCharacters?: number[],
     healHpThreshold = 0.75,
     minHealHpThreshold = 0.60,
-    turn = 1
+    turn = 1,
+    vikalaHoldUtopiaTurns = 2
   ): Promise<void> {
     if (this.ctx.state.stopRequested) return;
     if (await this.deps.combatResolution.isBattleEnded()) return;
 
-    const scan = await this.page.evaluate(
-      (healThresh: number, minHealThresh: number, targetChars?: number[]) => {
-        const stage = (window as any).stage;
-        const pJsn = stage?.pJsnData;
-        const gStatus = stage?.gGameStatus;
-
-        const players = pJsn?.player?.param || gStatus?.player?.param || [];
-        let totalHp = 0;
-        let totalMaxHp = 0;
-        let minHpRatio = 1.0;
-        let hasDebuffedAlly = false;
-
-        const frontline = players.slice(0, 4);
-        for (const p of frontline) {
-          if (p && p.alive !== 0) {
-            const cur = Number(p.hp) || 0;
-            const max = Number(p.hpmax) || 1;
-            const ratio = cur / max;
-            totalHp += cur;
-            totalMaxHp += max;
-            if (ratio < minHpRatio) minHpRatio = ratio;
-            if (p.condition?.debuff && Array.isArray(p.condition.debuff) && p.condition.debuff.length > 0) {
-              hasDebuffedAlly = true;
-            }
-          }
-        }
-        const avgHpRatio = totalMaxHp > 0 ? (totalHp / totalMaxHp) : 1.0;
-        const needsHealing = (avgHpRatio < healThresh) || (minHpRatio < minHealThresh) || hasDebuffedAlly;
-
-        interface ScannedTacticalSkill {
-          charIndex: number;
-          charNum: number;
-          slot: number;
-          abilityId: string;
-          abilityName: string;
-          iconType: number;
-          category: 'field' | 'debuff' | 'buff' | 'damage' | 'heal';
-          requiresPick: boolean;
-        }
-
-        const scanned: ScannedTacticalSkill[] = [];
-        const targetSet = (targetChars && targetChars.length > 0)
-          ? new Set(targetChars.map(c => Number(c)))
-          : null;
-
-        const abilityMap = pJsn?.ability || {};
-        const charKeys = Object.keys(abilityMap);
-
-        if (charKeys.length > 0) {
-          for (const charKey of charKeys) {
-            const charObj = abilityMap[charKey];
-            if (!charObj || charObj.alive === 0) continue;
-            const charPos = charObj.pos !== undefined ? Number(charObj.pos) : (Number(charKey) - 1);
-            const charNum = charPos + 1;
-
-            if (charNum < 1 || charNum > 4) continue;
-            if (targetSet && !targetSet.has(charNum)) continue;
-
-            const list = charObj.list || {};
-            for (const [slotKey, abilityArray] of Object.entries(list) as [string, any][]) {
-              const slotNum = Number(slotKey);
-              if (slotNum < 1 || slotNum > 4) continue;
-              const ab = Array.isArray(abilityArray) ? abilityArray[0] : abilityArray;
-              if (!ab) continue;
-
-              const recast = String(ab['ability-recast'] ?? '');
-              const reqMet = ab['requirement_result_flag'] !== false;
-              const isReady = (recast === '0' || recast === '') && reqMet;
-              if (!isReady) continue;
-
-              const iconType = Number(ab['icon-type'] || '1');
-              let category: 'field' | 'debuff' | 'buff' | 'damage' | 'heal' = 'damage';
-              if (iconType === 5) category = 'field';
-              else if (iconType === 4) category = 'debuff';
-              else if (iconType === 3) category = 'buff';
-              else if (iconType === 2) category = 'heal';
-              else if (iconType === 1) category = 'damage';
-
-              if (category === 'heal' && !needsHealing) continue;
-
-              scanned.push({
-                charIndex: charPos,
-                charNum,
-                slot: slotNum,
-                abilityId: String(ab['ability-id'] || ''),
-                abilityName: String(ab['ability-name'] || ''),
-                iconType,
-                category,
-                requiresPick: ab['type'] === '2' || ab['select_flag'] === 1 || ab['pick_flag'] === 1
-              });
-            }
-          }
-        } else {
-          for (let c = 1; c <= 4; c++) {
-            if (targetSet && !targetSet.has(c)) continue;
-            for (let s = 1; s <= 4; s++) {
-              const btn = document.querySelector(`.ability-character-num-${c}-${s}`) as HTMLElement;
-              if (btn && !btn.classList.contains('btn-ability-unavailable') && !btn.classList.contains('btn-ability-off')) {
-                const recast = btn.getAttribute('ability-recast');
-                if (recast === '0' || recast === '' || recast === null) {
-                  scanned.push({
-                    charIndex: c - 1,
-                    charNum: c,
-                    slot: s,
-                    abilityId: btn.getAttribute('ability-id') || '',
-                    abilityName: '',
-                    iconType: 1,
-                    category: 'damage',
-                    requiresPick: false
-                  });
-                }
-              }
-            }
-          }
-        }
-
-        return { scanned, needsHealing, avgHpRatio, minHpRatio };
-      },
-      healHpThreshold,
-      minHealHpThreshold,
-      targetCharacters
-    ).catch(() => ({ scanned: [], needsHealing: false, avgHpRatio: 1, minHpRatio: 1 }));
-
-    if (!scan.scanned || scan.scanned.length === 0) {
-      return;
-    }
-
-    const categoryOrder: Record<string, number> = {
-      field: 1,
-      debuff: 2,
-      buff: 3,
-      damage: 4,
-      heal: 5
-    };
-
-    const sortedSkills = [...scan.scanned].sort((a, b) => {
-      const catA = categoryOrder[a.category] || 99;
-      const catB = categoryOrder[b.category] || 99;
-      if (catA !== catB) return catA - catB;
-      if (a.charNum !== b.charNum) return a.charNum - b.charNum;
-      return a.slot - b.slot;
-    });
-
-    console.log(`[Combat] [Turn ${turn}] Tactical Skill Engine: ${sortedSkills.length} actionable skill(s) ready across frontline (HP: ${(scan.avgHpRatio * 100).toFixed(0)}%, Min: ${(scan.minHpRatio * 100).toFixed(0)}%). Executing...`);
-
+    const maxPasses = 5;
+    const attemptedKeys = new Set<string>();
+    const loggedLockedChars = new Set<number>();
     let activeDrawerChar = -1;
 
-    for (const skill of sortedSkills) {
+    for (let pass = 1; pass <= maxPasses; pass++) {
+      if (await this.yieldIfUserIntervening()) {
+        activeDrawerChar = -1;
+      }
       if (this.ctx.state.stopRequested) break;
       if (await this.deps.combatResolution.isBattleEnded()) break;
 
-      const charNum = skill.charNum;
-      const slot = skill.slot;
-      const selector = `.ability-character-num-${charNum}-${slot}`;
+      const scan = await this.page.evaluate(
+        (healThresh: number, minHealThresh: number, targetChars?: number[]) => {
+          const stage = (window as any).stage;
+          const pJsn = stage?.pJsnData;
+          const gStatus = stage?.gGameStatus;
 
-      if (activeDrawerChar !== charNum) {
-        // Close previously opened character drawer so the 4 character portraits become visible again
-        if (activeDrawerChar !== -1) {
-          await this.page.evaluate(() => {
-            const backBtn = document.querySelector('.btn-command-back.display-on, .btn-command-back') as HTMLElement | null;
-            if (backBtn && backBtn.offsetParent !== null && window.getComputedStyle(backBtn).display !== 'none') {
-              const $ = (window as any).$ || (window as any).Zepto;
-              if ($) $(backBtn).trigger('tap');
-              backBtn.click();
-            }
-          }).catch(() => null);
-          const prevCharIdx = charNum - 1;
-          const nextCharSelector = `.prt-command-chara[pos="${prevCharIdx}"] .btn-command-character, .lis-character${prevCharIdx}.btn-command-character, .lis-character${prevCharIdx}, div[pos="${prevCharIdx}"].btn-command-character, .btn-command-character[pos="${prevCharIdx}"]`;
-          if (typeof (this.page as any).waitForFunction === 'function') {
-            await this.page.waitForFunction((sel: string) => {
-              const el = document.querySelector(sel) as HTMLElement | null;
-              return !!(el && el.offsetParent !== null && window.getComputedStyle(el).display !== 'none');
-            }, { timeout: 1200 }, nextCharSelector).catch(() => null);
-          } else {
-            await new Promise(r => setTimeout(r, 120));
-          }
-        }
+          // Prefer live gGameStatus.player.param over initial pJsnData so mid-turn charge bar gains are visible
+          const rawPlayers = gStatus?.player?.param || pJsn?.player?.param || [];
+          const players: any[] = Array.isArray(rawPlayers) ? rawPlayers : (rawPlayers ? Object.values(rawPlayers) : []);
+          let totalHp = 0;
+          let totalMaxHp = 0;
+          let minHpRatio = 1.0;
+          let hasDebuffedAlly = false;
 
-        const charIdx = charNum - 1;
-        const charSelector = `.prt-command-chara[pos="${charIdx}"] .btn-command-character, .lis-character${charIdx}.btn-command-character, .lis-character${charIdx}, div[pos="${charIdx}"].btn-command-character, .btn-command-character[pos="${charIdx}"]`;
-
-        const openedInfo = await this.page.evaluate((sel: string) => {
-          const el = document.querySelector(sel) as HTMLElement;
-          if (el && el.offsetParent !== null) {
-            let rect: { x: number; y: number; ox: number; vw: number; vh: number } | null = null;
-            if (typeof el.getBoundingClientRect === 'function') {
-              const r = el.getBoundingClientRect();
-              if (r && r.width > 0 && r.height > 0) {
-                const cx = r.left + r.width / 2;
-                const cy = r.top + r.height / 2;
-                const root = document.querySelector('#wrapper, .contents, .cnt-raid') as HTMLElement | null;
-                const gr = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
-                const useRoot = Boolean(gr && gr.width >= 240 && cx >= gr.left - 8 && cx <= gr.right + 8);
-                rect = {
-                  x: cx,
-                  y: cy,
-                  ox: useRoot ? Math.max(0, gr!.left) : 0,
-                  vw: useRoot ? Math.min(gr!.width, window.innerWidth || gr!.width) : (window.innerWidth || 600),
-                  vh: window.innerHeight || 960,
-                };
+          const frontline = players.slice(0, 4);
+          for (const p of frontline) {
+            if (p && p.alive !== 0) {
+              const cur = Number(p.hp) || 0;
+              const max = Number(p.hpmax) || 1;
+              const ratio = cur / max;
+              totalHp += cur;
+              totalMaxHp += max;
+              if (ratio < minHpRatio) minHpRatio = ratio;
+              if (p.condition?.debuff && Array.isArray(p.condition.debuff) && p.condition.debuff.length > 0) {
+                hasDebuffedAlly = true;
               }
             }
-            const $ = (window as any).$ || (window as any).Zepto;
-            if ($) $(el).trigger('tap');
-            el.click();
-            return { opened: true, rect };
           }
-          return { opened: false, rect: null as any };
-        }, charSelector).catch(() => ({ opened: false, rect: null as any }));
-        let opened = Boolean(openedInfo.opened);
-        if (opened) {
-          if (openedInfo.rect) {
-            emitClickTelemetry({
-              m: 'dom',
-              x: Number(openedInfo.rect.x.toFixed(1)),
-              y: Number(openedInfo.rect.y.toFixed(1)),
-              ox: Number(openedInfo.rect.ox.toFixed(1)),
-              oy: 0,
-              vw: Math.round(openedInfo.rect.vw),
-              vh: Math.round(openedInfo.rect.vh),
-            });
+          const avgHpRatio = totalMaxHp > 0 ? (totalHp / totalMaxHp) : 1.0;
+          const needsHealing = (avgHpRatio < healThresh) || (minHpRatio < minHealThresh) || hasDebuffedAlly;
+
+          interface ScannedTacticalSkill {
+            charIndex: number;
+            charNum: number;
+            slot: number;
+            abilityId: string;
+            abilityName: string;
+            textData: string;
+            iconType: number;
+            category: 'field' | 'debuff' | 'buff' | 'damage' | 'heal';
+            requiresPick: boolean;
+            recast: string;
+            defaultRecast: string;
+            duration: string;
+            reqFlag: boolean;
+            domRecast: string;
+            domUnavailable: boolean;
+            domAvailable: boolean;
+            charChargeBar: number | null;
+          }
+
+          const scanned: ScannedTacticalSkill[] = [];
+          const targetSet = (targetChars && targetChars.length > 0)
+            ? new Set(targetChars.map(c => Number(c)))
+            : null;
+
+          const mapCategory = (abilityNameStr: string, iconType: number): 'field' | 'debuff' | 'buff' | 'damage' | 'heal' => {
+            if (/eccentric\s*parade|エキセントリック/i.test(abilityNameStr)) return 'buff';
+            if (iconType === 5) return 'field';
+            if (iconType === 4) return 'debuff';
+            if (iconType === 3) return 'buff';
+            if (iconType === 2) return 'heal';
+            return 'damage';
+          };
+
+          const abilityMap = pJsn?.ability || {};
+          const charKeys = Object.keys(abilityMap);
+
+          if (charKeys.length > 0) {
+            for (const charKey of charKeys) {
+              const charObj = abilityMap[charKey];
+              if (!charObj || charObj.alive === 0) continue;
+              const charPos = charObj.pos !== undefined ? Number(charObj.pos) : (Number(charKey) - 1);
+              const charNum = charPos + 1;
+
+              if (charNum < 1 || charNum > 4) continue;
+              if (targetSet && !targetSet.has(charNum)) continue;
+
+              const rawRecastBar = players[charPos]?.recast;
+              const charChargeBar = rawRecastBar !== undefined && rawRecastBar !== null && Number.isFinite(Number(rawRecastBar))
+                ? Number(rawRecastBar)
+                : null;
+
+              const list = charObj.list || {};
+              for (const [slotKey, abilityArray] of Object.entries(list) as [string, any][]) {
+                const slotNum = Number(slotKey);
+                if (slotNum < 1 || slotNum > 4) continue;
+                const ab = Array.isArray(abilityArray) ? abilityArray[0] : abilityArray;
+                if (!ab) continue;
+
+                const btn = document.querySelector(`.ability-character-num-${charNum}-${slotNum}`) as HTMLElement | null;
+                const parentLi = btn ? btn.closest('.lis-ability') as HTMLElement | null : null;
+                const domRecast = String(
+                  btn?.getAttribute('ability-recast') ||
+                  parentLi?.getAttribute('ability-recast') ||
+                  ''
+                );
+                const domUnavailable = Boolean(
+                  btn?.classList.contains('btn-ability-unavailable') ||
+                  btn?.classList.contains('btn-ability-off') ||
+                  btn?.classList.contains('ability-disable') ||
+                  btn?.classList.contains('btn-ability-disable') ||
+                  btn?.classList.contains('ability-seal') ||
+                  btn?.classList.contains('seal') ||
+                  parentLi?.classList.contains('btn-ability-unavailable') ||
+                  parentLi?.classList.contains('btn-ability-off') ||
+                  parentLi?.classList.contains('ability-disable') ||
+                  parentLi?.classList.contains('btn-ability-disable') ||
+                  parentLi?.classList.contains('ability-seal') ||
+                  parentLi?.classList.contains('seal')
+                );
+                const domAvailable = !domUnavailable && Boolean(
+                  btn?.classList.contains('btn-ability-available') ||
+                  parentLi?.classList.contains('btn-ability-available')
+                );
+
+                const recast = String(ab['ability-recast'] ?? '');
+                const defaultRecast = String(ab['recaset-default'] ?? ab['recast-default'] ?? btn?.getAttribute('recaset-default') ?? '');
+                const duration = String(ab['duration'] ?? btn?.getAttribute('duration') ?? '');
+                const reqFlag = ab['requirement_result_flag'] !== false;
+                const abilityNameStr = String(ab['ability-name'] || btn?.getAttribute('ability-name') || '');
+                const textData = String(ab['text-data'] || btn?.getAttribute('text-data') || '');
+                const iconType = Number(ab['icon-type'] || btn?.getAttribute('icon-type') || '1');
+                const category = mapCategory(abilityNameStr, iconType);
+
+                if (category === 'heal' && !needsHealing) continue;
+
+                scanned.push({
+                  charIndex: charPos,
+                  charNum,
+                  slot: slotNum,
+                  abilityId: String(ab['ability-id'] || btn?.getAttribute('ability-id') || ''),
+                  abilityName: abilityNameStr,
+                  textData,
+                  iconType,
+                  category,
+                  requiresPick: ab['type'] === '2' || ab['select_flag'] === 1 || ab['pick_flag'] === 1,
+                  recast,
+                  defaultRecast,
+                  duration,
+                  reqFlag,
+                  domRecast,
+                  domUnavailable,
+                  domAvailable,
+                  charChargeBar,
+                });
+              }
+            }
           } else {
-            emitClickTelemetry({ m: 'dom' });
-          }
-        }
+            for (let c = 1; c <= 4; c++) {
+              if (targetSet && !targetSet.has(c)) continue;
+              const rawRecastBar = players[c - 1]?.recast;
+              const charChargeBar = rawRecastBar !== undefined && rawRecastBar !== null && Number.isFinite(Number(rawRecastBar))
+                ? Number(rawRecastBar)
+                : null;
+              for (let s = 1; s <= 4; s++) {
+                const btn = document.querySelector(`.ability-character-num-${c}-${s}`) as HTMLElement | null;
+                if (!btn) continue;
+                const parentLi = btn.closest('.lis-ability') as HTMLElement | null;
+                const domRecast = String(btn.getAttribute('ability-recast') || parentLi?.getAttribute('ability-recast') || '');
+                const domUnavailable = Boolean(
+                  btn.classList.contains('btn-ability-unavailable') ||
+                  btn.classList.contains('btn-ability-off') ||
+                  btn.classList.contains('ability-disable') ||
+                  btn.classList.contains('btn-ability-disable') ||
+                  btn.classList.contains('ability-seal') ||
+                  btn.classList.contains('seal') ||
+                  parentLi?.classList.contains('btn-ability-unavailable') ||
+                  parentLi?.classList.contains('btn-ability-off') ||
+                  parentLi?.classList.contains('ability-disable') ||
+                  parentLi?.classList.contains('btn-ability-disable') ||
+                  parentLi?.classList.contains('ability-seal') ||
+                  parentLi?.classList.contains('seal')
+                );
+                const domAvailable = !domUnavailable && Boolean(
+                  btn.classList.contains('btn-ability-available') ||
+                  parentLi?.classList.contains('btn-ability-available')
+                );
+                const abilityNameStr = String(btn.getAttribute('ability-name') || '');
+                const textData = String(btn.getAttribute('text-data') || '');
+                const iconType = Number(btn.getAttribute('icon-type') || '1');
+                const category = mapCategory(abilityNameStr, iconType);
 
-        if (!opened) {
-          const charBtn = await this.page.$(charSelector);
-          if (charBtn) {
-            await humanizedClick(this.page, charBtn);
-            opened = true;
-          }
-        }
+                if (category === 'heal' && !needsHealing) continue;
 
-        if (opened) {
-          activeDrawerChar = charNum;
-          if (typeof (this.page as any).waitForFunction === 'function') {
-            await this.page.waitForFunction((sel: string) => {
-              const el = document.querySelector(sel) as HTMLElement;
-              return !!(el && el.offsetParent !== null && window.getComputedStyle(el).display !== 'none');
-            }, { timeout: 1500 }, selector).catch(() => null);
+                scanned.push({
+                  charIndex: c - 1,
+                  charNum: c,
+                  slot: s,
+                  abilityId: btn.getAttribute('ability-id') || '',
+                  abilityName: abilityNameStr,
+                  textData,
+                  iconType,
+                  category,
+                  requiresPick: false,
+                  recast: domRecast,
+                  defaultRecast: String(btn.getAttribute('recaset-default') || ''),
+                  duration: String(btn.getAttribute('duration') || ''),
+                  reqFlag: !domUnavailable,
+                  domRecast,
+                  domUnavailable,
+                  domAvailable,
+                  charChargeBar,
+                });
+              }
+            }
+          }
+
+          const rawFields = gStatus?.field || pJsn?.field || [];
+          const fieldList: any[] = Array.isArray(rawFields) ? [...rawFields] : (rawFields && typeof rawFields === 'object' ? Object.values(rawFields) : []);
+          const domFieldNodes = document.querySelectorAll('.prt-field-effect, .prt-field-info, .txt-field-name');
+          domFieldNodes.forEach(node => {
+            const txt = String((node as HTMLElement).innerText || '').trim();
+            if (txt) fieldList.push(txt);
+          });
+
+          const charConditions: Array<{ charNum: number; alive: boolean; buffs: any[]; debuffs: any[] }> = [];
+          for (let ci = 0; ci < Math.min(4, players.length); ci++) {
+            const p = players[ci];
+            const bRaw = p?.condition?.buff;
+            const dRaw = p?.condition?.debuff;
+            charConditions.push({
+              charNum: ci + 1,
+              alive: Boolean(p && Number(p.hp) > 0 && p.alive !== 0),
+              buffs: Array.isArray(bRaw) ? bRaw : (bRaw && typeof bRaw === 'object' ? Object.values(bRaw) : []),
+              debuffs: Array.isArray(dRaw) ? dRaw : (dRaw && typeof dRaw === 'object' ? Object.values(dRaw) : []),
+            });
+          }
+
+          return { scanned, needsHealing, avgHpRatio, minHpRatio, activeFields: fieldList, charConditions };
+        },
+        healHpThreshold,
+        minHealHpThreshold,
+        targetCharacters
+      ).catch(() => ({ scanned: [], needsHealing: false, avgHpRatio: 1, minHpRatio: 1, activeFields: [] as any[], charConditions: [] as Array<{ charNum: number; alive: boolean; buffs: any[]; debuffs: any[] }> }));
+
+      if (!scan.scanned || scan.scanned.length === 0) {
+        break;
+      }
+
+      const lockedChars = new Set<number>();
+      for (let c = 1; c <= 4; c++) {
+        const cond = scan.charConditions?.find(x => x.charNum === c);
+        const hasExplicitDomAvailableSkill = scan.scanned.some(
+          s => s.charNum === c && s.domAvailable && !s.domUnavailable && (s.domRecast === '' || s.domRecast === '0') && (s.recast === '' || s.recast === '0')
+        );
+        const selfSealSkill = scan.scanned.find(
+          s => s.charNum === c && detectSelfSkillSeal(s.abilityName, s.textData)
+        );
+        const rawRecastStr = selfSealSkill ? (selfSealSkill.domRecast || selfSealSkill.recast) : '';
+        const selfSealSkillRecast = rawRecastStr !== '' && Number.isFinite(Number(rawRecastStr))
+          ? Number(rawRecastStr)
+          : null;
+        const selfSealSkillDefaultRecast = selfSealSkill && selfSealSkill.defaultRecast !== '' && Number.isFinite(Number(selfSealSkill.defaultRecast))
+          ? Number(selfSealSkill.defaultRecast)
+          : null;
+        const selfSealSkillDuration = selfSealSkill && selfSealSkill.duration !== '' && Number.isFinite(Number(selfSealSkill.duration))
+          ? Number(selfSealSkill.duration)
+          : null;
+        const lock = isCharacterLockedByUlfhedinn({
+          currentTurn: turn,
+          ulfhedinnCastTurn: this.ctx.state.ulfhedinnCastTurnByChar?.[c],
+          buffs: cond?.buffs,
+          debuffs: cond?.debuffs,
+          hasExplicitDomAvailableSkill,
+          selfSealSkillRecast,
+          selfSealSkillDefaultRecast,
+          selfSealSkillDuration,
+        });
+        if (lock.locked) {
+          lockedChars.add(c);
+          if (!loggedLockedChars.has(c)) {
+            loggedLockedChars.add(c);
+            console.log(`[Combat] [Turn ${turn}] 🔒 C${c}: ${lock.reason} (melewati semua skill C${c}).`);
           }
         }
       }
 
-      const netPromise = this.deps.combatResolution.waitForNetworkResponse('ability_result.json', 3500);
-      const skillEl = await this.page.$(selector).catch(() => null);
-      const clickInfo = await this.page.evaluate((sel: string) => {
-        const btn = document.querySelector(sel) as HTMLElement;
-        if (!btn || btn.offsetParent === null) return { clicked: false, rect: null as any };
-        if (btn.classList.contains('btn-ability-unavailable') || btn.classList.contains('btn-ability-off')) return { clicked: false, rect: null as any };
+      const utopiaState = extractUtopiaRemainingTurns({
+        fields: scan.activeFields,
+        currentTurn: turn,
+        lastUtopiaCastTurn: this.ctx.state.utopiaFieldCastTurn,
+      });
 
-        let rect: { x: number; y: number; ox: number; vw: number; vh: number } | null = null;
-        if (typeof btn.getBoundingClientRect === 'function') {
-          const r = btn.getBoundingClientRect();
-          if (r && r.width > 0 && r.height > 0) {
-            const cx = r.left + r.width / 2;
-            const cy = r.top + r.height / 2;
-            const root = document.querySelector('#wrapper, .contents, .cnt-raid') as HTMLElement | null;
-            const gr = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
-            const useRoot = Boolean(gr && gr.width >= 240 && cx >= gr.left - 8 && cx <= gr.right + 8);
-            rect = {
-              x: cx,
-              y: cy,
-              ox: useRoot ? Math.max(0, gr!.left) : 0,
-              vw: useRoot ? Math.min(gr!.width, window.innerWidth || gr!.width) : (window.innerWidth || 600),
-              vh: window.innerHeight || 960,
-            };
+      const actionableCandidates = scan.scanned
+        .filter(s => !attemptedKeys.has(`${s.charNum}-${s.slot}`))
+        .map(s => {
+          const chargeBarCost = parseChargeBarCost(s.textData, s.abilityName);
+          const sealsSelfSkills = detectSelfSkillSeal(s.abilityName, s.textData);
+          return {
+            ...s,
+            chargeBarCost,
+            sealsSelfSkills,
+          };
+        })
+        .filter(s => {
+          const charCond = scan.charConditions?.find(x => x.charNum === s.charNum);
+          const condCheck = checkSkillConditionRequirement({
+            abilityName: s.abilityName,
+            textData: s.textData,
+            buffs: charCond?.buffs,
+            allAllies: scan.charConditions,
+          });
+          const ready = isTacticalSkillReady({
+            recast: s.recast,
+            requirementResultFlag: s.reqFlag,
+            domRecast: s.domRecast,
+            domUnavailable: s.domUnavailable,
+            domAvailable: s.domAvailable,
+            chargeBarCost: s.chargeBarCost,
+            charChargeBar: s.charChargeBar,
+            charSkillSealed: lockedChars.has(s.charNum),
+            conditionMet: condCheck.met,
+          });
+          if (!ready) return false;
+
+          const vForm = detectVikalaSkill2Form({ abilityName: s.abilityName, iconType: s.iconType });
+          if (!vForm) return true;
+          const decision = evaluateVikalaSkill2Decision({
+            form: vForm,
+            utopiaRemainingTurns: utopiaState.remainingTurns,
+            holdThresholdTurns: vikalaHoldUtopiaTurns,
+          });
+          s.category = decision.categoryOverride;
+          if (!decision.shouldCast) {
+            console.log(`[Combat] [Turn ${turn}] ⏳ ${s.abilityName || `C${s.charNum}S${s.slot}`}: ${decision.reason}`);
+            return false;
+          }
+          return true;
+        });
+
+      if (actionableCandidates.length === 0) {
+        break;
+      }
+
+      const sortedSkills = sortTacticalSkills(actionableCandidates);
+      const passPlan = selectTacticalSkillsForPass(sortedSkills, pass < maxPasses);
+
+      if (pass === 1) {
+        console.log(`[Combat] [Turn ${turn}] Tactical Skill Engine: ${passPlan.executeNow.length} actionable skill(s) ready across frontline (HP: ${(scan.avgHpRatio * 100).toFixed(0)}%, Min: ${(scan.minHpRatio * 100).toFixed(0)}%). Executing...`);
+      } else {
+        console.log(`[Combat] [Turn ${turn}] Tactical Skill Engine (Pass ${pass}): ${passPlan.executeNow.length} skill baru terbuka / menunggu giliran akhir. Executing...`);
+      }
+      if (passPlan.deferredCount > 0) {
+        console.log(`[Combat] [Turn ${turn}] ⏳ Menahan Ulfhedinn C1 ke pass berikutnya agar semua skill lain terpakai lebih dulu.`);
+      }
+
+      let castedThisPass = 0;
+
+      for (const skill of passPlan.executeNow) {
+        if (await this.yieldIfUserIntervening()) {
+          activeDrawerChar = -1;
+        }
+        if (this.ctx.state.stopRequested) break;
+        if (await this.deps.combatResolution.isBattleEnded()) break;
+
+        const charNum = skill.charNum;
+        if (lockedChars.has(charNum)) continue;
+        const slot = skill.slot;
+        const selector = `.ability-character-num-${charNum}-${slot}`;
+        attemptedKeys.add(`${charNum}-${slot}`);
+
+        if (activeDrawerChar !== charNum) {
+          // Close previously opened character drawer so the 4 character portraits become visible again
+          if (activeDrawerChar !== -1) {
+            await this.page.evaluate(() => {
+              const backBtn = document.querySelector('.btn-command-back.display-on, .btn-command-back') as HTMLElement | null;
+              if (backBtn && backBtn.offsetParent !== null && window.getComputedStyle(backBtn).display !== 'none') {
+                const $ = (window as any).$ || (window as any).Zepto;
+                if ($) $(backBtn).trigger('tap');
+                backBtn.click();
+              }
+            }).catch(() => null);
+            const prevCharIdx = charNum - 1;
+            const nextCharSelector = `.prt-command-chara[pos="${prevCharIdx}"] .btn-command-character, .lis-character${prevCharIdx}.btn-command-character, .lis-character${prevCharIdx}, div[pos="${prevCharIdx}"].btn-command-character, .btn-command-character[pos="${prevCharIdx}"]`;
+            if (typeof (this.page as any).waitForFunction === 'function') {
+              await this.page.waitForFunction((sel: string) => {
+                const el = document.querySelector(sel) as HTMLElement | null;
+                return !!(el && el.offsetParent !== null && window.getComputedStyle(el).display !== 'none');
+              }, { timeout: 1200 }, nextCharSelector).catch(() => null);
+            } else {
+              await new Promise(r => setTimeout(r, 120));
+            }
+          }
+
+          const charIdx = charNum - 1;
+          const charSelector = `.prt-command-chara[pos="${charIdx}"] .btn-command-character, .lis-character${charIdx}.btn-command-character, .lis-character${charIdx}, div[pos="${charIdx}"].btn-command-character, .btn-command-character[pos="${charIdx}"]`;
+
+          const openedInfo = await this.page.evaluate((sel: string) => {
+            const el = document.querySelector(sel) as HTMLElement;
+            if (el && el.offsetParent !== null) {
+              let rect: { x: number; y: number; ox: number; vw: number; vh: number } | null = null;
+              if (typeof el.getBoundingClientRect === 'function') {
+                const r = el.getBoundingClientRect();
+                if (r && r.width > 0 && r.height > 0) {
+                  const cx = r.left + r.width / 2;
+                  const cy = r.top + r.height / 2;
+                  const root = document.querySelector('#wrapper, .contents, .cnt-raid') as HTMLElement | null;
+                  const gr = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
+                  const useRoot = Boolean(gr && gr.width >= 240 && cx >= gr.left - 8 && cx <= gr.right + 8);
+                  rect = {
+                    x: cx,
+                    y: cy,
+                    ox: useRoot ? Math.max(0, gr!.left) : 0,
+                    vw: useRoot ? Math.min(gr!.width, window.innerWidth || gr!.width) : (window.innerWidth || 600),
+                    vh: window.innerHeight || 960,
+                  };
+                }
+              }
+              const $ = (window as any).$ || (window as any).Zepto;
+              if ($) $(el).trigger('tap');
+              el.click();
+              return { opened: true, rect };
+            }
+            return { opened: false, rect: null as any };
+          }, charSelector).catch(() => ({ opened: false, rect: null as any }));
+          let opened = Boolean(openedInfo.opened);
+          if (opened) {
+            if (openedInfo.rect) {
+              emitClickTelemetry({
+                m: 'dom',
+                x: Number(openedInfo.rect.x.toFixed(1)),
+                y: Number(openedInfo.rect.y.toFixed(1)),
+                ox: Number(openedInfo.rect.ox.toFixed(1)),
+                oy: 0,
+                vw: Math.round(openedInfo.rect.vw),
+                vh: Math.round(openedInfo.rect.vh),
+              });
+            } else {
+              emitClickTelemetry({ m: 'dom' });
+            }
+          }
+
+          if (!opened) {
+            const charBtn = await this.page.$(charSelector);
+            if (charBtn) {
+              await humanizedClick(this.page, charBtn);
+              opened = true;
+            }
+          }
+
+          if (opened) {
+            activeDrawerChar = charNum;
+            if (typeof (this.page as any).waitForFunction === 'function') {
+              await this.page.waitForFunction((sel: string) => {
+                const el = document.querySelector(sel) as HTMLElement;
+                return !!(el && el.offsetParent !== null && window.getComputedStyle(el).display !== 'none');
+              }, { timeout: 1500 }, selector).catch(() => null);
+            }
           }
         }
 
-        const $ = (window as any).$ || (window as any).Zepto;
-        if ($) $(btn).trigger('tap');
-        btn.click();
-        return { clicked: true, rect };
-      }, selector).catch(() => ({ clicked: false, rect: null as any }));
-      const clicked = Boolean(clickInfo.clicked);
+        const netPromise = this.deps.combatResolution.waitForNetworkResponse('ability_result.json', 3500);
+        const clickInfo = await this.page.evaluate((sel: string) => {
+          const btn = document.querySelector(sel) as HTMLElement;
+          if (!btn || btn.offsetParent === null) return { clicked: false, rect: null as any };
+          const parentLi = btn.closest('.lis-ability') as HTMLElement | null;
+          if (
+            btn.classList.contains('btn-ability-unavailable') ||
+            btn.classList.contains('btn-ability-off') ||
+            btn.classList.contains('ability-disable') ||
+            btn.classList.contains('btn-ability-disable') ||
+            btn.classList.contains('ability-seal') ||
+            btn.classList.contains('seal') ||
+            parentLi?.classList.contains('btn-ability-unavailable') ||
+            parentLi?.classList.contains('btn-ability-off') ||
+            parentLi?.classList.contains('ability-disable') ||
+            parentLi?.classList.contains('btn-ability-disable') ||
+            parentLi?.classList.contains('ability-seal') ||
+            parentLi?.classList.contains('seal')
+          ) {
+            return { clicked: false, rect: null as any };
+          }
 
-      if (clicked) {
-        if (clickInfo.rect) {
-          emitClickTelemetry({
-            m: 'dom',
-            x: Number(clickInfo.rect.x.toFixed(1)),
-            y: Number(clickInfo.rect.y.toFixed(1)),
-            ox: Number(clickInfo.rect.ox.toFixed(1)),
-            oy: 0,
-            vw: Math.round(clickInfo.rect.vw),
-            vh: Math.round(clickInfo.rect.vh),
-          });
-        } else {
-          emitClickTelemetry({ m: 'dom' });
-        }
-        console.log(`[Combat] [Turn ${turn}] Cast [${skill.category.toUpperCase()}] C${charNum}S${slot}${skill.abilityName ? ` ("${skill.abilityName}")` : ''}`);
-
-        if (skill.requiresPick) {
-          await logNormalDelay(150, 0.1);
-          await this.page.evaluate(() => {
-            const popups = Array.from(
-              document.querySelectorAll('.pop-usual, .pop-select-member, .prt-popup-body, .pop-target, #pop')
-            ) as HTMLElement[];
-            for (const pop of popups) {
-              if (!pop || pop.offsetParent === null) continue;
-              const targetInPop = pop.querySelector('.lis-character0, .btn-command-character[pos="0"], [pos="0"]') as HTMLElement | null;
-              if (targetInPop) {
-                const $ = (window as any).$ || (window as any).Zepto;
-                if ($) $(targetInPop).trigger('tap');
-                targetInPop.click();
-                return;
-              }
+          let rect: { x: number; y: number; ox: number; vw: number; vh: number } | null = null;
+          if (typeof btn.getBoundingClientRect === 'function') {
+            const r = btn.getBoundingClientRect();
+            if (r && r.width > 0 && r.height > 0) {
+              const cx = r.left + r.width / 2;
+              const cy = r.top + r.height / 2;
+              const root = document.querySelector('#wrapper, .contents, .cnt-raid') as HTMLElement | null;
+              const gr = root && typeof root.getBoundingClientRect === 'function' ? root.getBoundingClientRect() : null;
+              const useRoot = Boolean(gr && gr.width >= 240 && cx >= gr.left - 8 && cx <= gr.right + 8);
+              rect = {
+                x: cx,
+                y: cy,
+                ox: useRoot ? Math.max(0, gr!.left) : 0,
+                vw: useRoot ? Math.min(gr!.width, window.innerWidth || gr!.width) : (window.innerWidth || 600),
+                vh: window.innerHeight || 960,
+              };
             }
-            const targetChar = document.querySelector('.lis-character0, .btn-command-character[pos="0"]') as HTMLElement;
-            if (targetChar) {
+          }
+
+          const $ = (window as any).$ || (window as any).Zepto;
+          if ($) $(btn).trigger('tap');
+          btn.click();
+          return { clicked: true, rect };
+        }, selector).catch(() => ({ clicked: false, rect: null as any }));
+        const clicked = Boolean(clickInfo.clicked);
+
+        if (clicked) {
+          castedThisPass++;
+          if (clickInfo.rect) {
+            emitClickTelemetry({
+              m: 'dom',
+              x: Number(clickInfo.rect.x.toFixed(1)),
+              y: Number(clickInfo.rect.y.toFixed(1)),
+              ox: Number(clickInfo.rect.ox.toFixed(1)),
+              oy: 0,
+              vw: Math.round(clickInfo.rect.vw),
+              vh: Math.round(clickInfo.rect.vh),
+            });
+          } else {
+            emitClickTelemetry({ m: 'dom' });
+          }
+          console.log(`[Combat] [Turn ${turn}] Cast [${skill.category.toUpperCase()}] C${charNum}S${slot}${skill.abilityName ? ` ("${skill.abilityName}")` : ''}`);
+
+          if (skill.requiresPick) {
+            await logNormalDelay(150, 0.1);
+            await this.page.evaluate(() => {
+              const popups = Array.from(
+                document.querySelectorAll('.pop-usual, .pop-select-member, .prt-popup-body, .pop-target, #pop')
+              ) as HTMLElement[];
+              for (const pop of popups) {
+                if (!pop || pop.offsetParent === null) continue;
+                const targetInPop = pop.querySelector('.lis-character0, .btn-command-character[pos="0"], [pos="0"]') as HTMLElement | null;
+                if (targetInPop) {
+                  const $ = (window as any).$ || (window as any).Zepto;
+                  if ($) $(targetInPop).trigger('tap');
+                  targetInPop.click();
+                  return;
+                }
+              }
+              const targetChar = document.querySelector('.lis-character0, .btn-command-character[pos="0"]') as HTMLElement;
+              if (targetChar) {
+                const $ = (window as any).$ || (window as any).Zepto;
+                if ($) $(targetChar).trigger('tap');
+                targetChar.click();
+              }
+            }).catch(() => null);
+            await logNormalDelay(120, 0.1);
+          }
+
+          // Confirm "Use Skill" popup (required for Purple Field skills & when Skill Check SKIP is OFF),
+          // or cleanly dismiss informational "This skill can't be used now." popups with only Close button.
+          await new Promise(r => setTimeout(r, 150));
+          await this.page.evaluate(() => {
+            const ok = document.querySelector(
+              '.btn-usual-ok.btn-ability-use, .btn-usual-ok.se-ability-use, .pop-use-ability .btn-usual-ok, .pop-usual.pop-show .btn-usual-ok, #pop .pop-usual .btn-usual-ok, #pop .btn-usual-ok'
+            ) as HTMLElement | null;
+            if (ok && ok.offsetParent !== null && window.getComputedStyle(ok).display !== 'none') {
               const $ = (window as any).$ || (window as any).Zepto;
-              if ($) $(targetChar).trigger('tap');
-              targetChar.click();
+              if ($) $(ok).trigger('tap');
+              ok.click();
+              return;
+            }
+            const closeBtn = document.querySelector(
+              '.pop-use-ability .btn-usual-close, .pop-usual.pop-show .btn-usual-close, #pop .pop-usual .btn-usual-close'
+            ) as HTMLElement | null;
+            if (closeBtn && closeBtn.offsetParent !== null && window.getComputedStyle(closeBtn).display !== 'none') {
+              const $ = (window as any).$ || (window as any).Zepto;
+              if ($) $(closeBtn).trigger('tap');
+              closeBtn.click();
             }
           }).catch(() => null);
-          await logNormalDelay(120, 0.1);
-        }
 
-        // Confirm "Use Skill" popup (required for Purple Field skills & when Skill Check SKIP is OFF)
-        await new Promise(r => setTimeout(r, 150));
-        await this.page.evaluate(() => {
-          const ok = document.querySelector(
-            '.btn-usual-ok.btn-ability-use, .btn-usual-ok.se-ability-use, .pop-use-ability .btn-usual-ok, .pop-usual.pop-show .btn-usual-ok, #pop .pop-usual .btn-usual-ok, #pop .btn-usual-ok'
-          ) as HTMLElement | null;
-          if (ok && ok.offsetParent !== null && window.getComputedStyle(ok).display !== 'none') {
-            const $ = (window as any).$ || (window as any).Zepto;
-            if ($) $(ok).trigger('tap');
-            ok.click();
+          await netPromise;
+          if (detectVikalaSkill2Form({ abilityName: skill.abilityName, iconType: skill.iconType }) === 'field') {
+            this.ctx.state.utopiaFieldCastTurn = turn;
           }
-        }).catch(() => null);
+          if (skill.sealsSelfSkills) {
+            if (!this.ctx.state.ulfhedinnCastTurnByChar) this.ctx.state.ulfhedinnCastTurnByChar = {};
+            this.ctx.state.ulfhedinnCastTurnByChar[charNum] = turn;
+            lockedChars.add(charNum);
+            console.log(`[Combat] [Turn ${turn}] 🔒 C${charNum} mengaktifkan "${skill.abilityName || 'Ulfhedinn'}": skill C${charNum} dikunci selama 5 turn / selama buff aktif.`);
+          }
+          await this.deps.combatResolution.waitForCombatInputReady(1200);
+        }
+      }
 
-        await netPromise;
-        await this.deps.combatResolution.waitForCombatInputReady(1200);
+      if (castedThisPass === 0 && passPlan.deferredCount === 0) {
+        break;
+      }
+
+      if (pass < maxPasses) {
+        await logNormalDelay(180, 0.1);
       }
     }
 
@@ -3033,6 +4183,295 @@ export class CombatExecutionService {
 
   public async executeOptimalReadySkills(targetCharacters?: number[]): Promise<void> {
     await this.executeTacticalReadySkills(targetCharacters, 0.75, 0.60, 1);
+  }
+
+  // [Fixed] Bagian ini mengatur inspeksi stack wing Triple Zero, omen aktif, dan Beelzebub plain-damage omen.
+  // Verifikasi: tests/unit/triple-zero.test.ts
+  /**
+   * Inspects live battle state + DOM to locate Triple Zero (2040425000), readiness,
+   * whether Quick Summon points to it, and whether the next call is White Wing or Black Wing.
+   */
+  public async inspectTripleZeroState(): Promise<{
+    found: boolean;
+    slot: number;
+    isReady: boolean;
+    isQuickSummon: boolean;
+    isQuickSummonReady: boolean;
+    nextWing: TripleZeroWing;
+    nextCallNumber: number;
+    wingStacks: number | null;
+    mcBuffsInspected: boolean;
+  }> {
+    const fallbackCalls = this.ctx.state.tripleZeroCallsThisBattle || 0;
+    const fallbackWing = resolveTripleZeroNextWing({ callCountThisBattle: fallbackCalls });
+
+    try {
+      const snap = await this.page.evaluate(() => {
+        const stage = (window as any).stage;
+        const gStatus = stage?.gGameStatus;
+        const pJsn = stage?.pJsnData;
+
+        const summonBtn = document.querySelector('.btn-command-summon') as HTMLElement | null;
+        const summonEnabled =
+          !(gStatus && (gStatus.summon_enable === 0 || gStatus.summon_enable === false)) &&
+          !(summonBtn && summonBtn.classList.contains('summon-off'));
+
+        const matchesTz = (id: unknown, name: unknown, imgSrc?: unknown) => {
+          const sId = String(id || '');
+          const sImg = String(imgSrc || '');
+          const sName = String(name || '');
+          return sId.includes('2040425000') || sImg.includes('2040425000') || /triple\s*zero|トリプルゼロ|\b000\b/i.test(sName);
+        };
+
+        let found = false;
+        let slot = -1;
+        let isReady = false;
+        let dataBlocked = false;
+        let summonCallName = '';
+        let explicitCallCount: number | null = null;
+        let quickFlagFromData = false;
+
+        const rawSummons = gStatus?.summon || pJsn?.summon;
+        const summonsList: any[] = Array.isArray(rawSummons) ? [...rawSummons] : (rawSummons ? Object.values(rawSummons) : []);
+        const supporter = gStatus?.supporter || pJsn?.supporter;
+
+        summonsList.forEach((s: any, idx: number) => {
+          if (found || !s) return;
+          if (matchesTz(s.id || s.summon_id, s.name, s.image_id)) {
+            found = true;
+            slot = Number(s.pos) || (idx + 1);
+            const recast = String(s.recast ?? '');
+            const blocked = (recast !== '0' && recast !== '') || s.available_flag === 0 || s.available_flag === false;
+            dataBlocked = blocked;
+            isReady = summonEnabled && !blocked;
+            quickFlagFromData = Boolean(s.is_quick_summon);
+            // Use s.skill / special_name / call_name (never s.comment, which mentions BOTH wing names in GBF data)
+            summonCallName = String(s.skill || s.special_name || s.call_name || s.name || '');
+            const rawCount = s.call_count ?? s.use_count ?? s.special_count;
+            if (rawCount !== undefined && rawCount !== null && Number.isFinite(Number(rawCount))) {
+              explicitCallCount = Number(rawCount);
+            }
+          }
+        });
+
+        if (!found && supporter && matchesTz(supporter.id || supporter.summon_id, supporter.name, supporter.image_id)) {
+          found = true;
+          slot = 6;
+          const recast = String(supporter.recast ?? '');
+          const blocked = (recast !== '0' && recast !== '') || supporter.available_flag === 0 || supporter.available_flag === false;
+          dataBlocked = blocked;
+          isReady = summonEnabled && !blocked;
+          summonCallName = String(supporter.skill || supporter.special_name || supporter.call_name || supporter.name || '');
+        }
+
+        const domCards = Array.from(document.querySelectorAll('.prt-summon-list .lis-summon, .lis-summon')) as HTMLElement[];
+        domCards.forEach((el, idx) => {
+          const img = el.querySelector('img')?.getAttribute('src') || '';
+          const sName = el.getAttribute('summon-name') || '';
+          const sId = el.getAttribute('summon-id') || '';
+          if (matchesTz(sId, sName, img)) {
+            const justFound = !found;
+            if (justFound) {
+              found = true;
+              slot = Number(el.getAttribute('pos')) || (idx + 1);
+            }
+            const recastAttr = el.getAttribute('summon-recast') || el.getAttribute('recast') || '';
+            const isDomUnavailable =
+              el.classList.contains('btn-summon-unavailable') ||
+              el.classList.contains('off') ||
+              el.classList.contains('disabled') ||
+              (recastAttr !== '' && recastAttr !== '0');
+            const isDomAvailable = el.classList.contains('btn-summon-available') || el.classList.contains('on');
+            if (isDomUnavailable || !isDomAvailable) {
+              // Require explicit available state on DOM card when visible (MC < 12 wings has btn-summon-unavailable / off)
+              isReady = false;
+            } else if (justFound && summonEnabled && !dataBlocked) {
+              isReady = true;
+            }
+          }
+        });
+
+        // Quick Summon inspection
+        const qBtn = document.querySelector('.btn-quick-summon, #js-btn-quick-summon') as HTMLElement | null;
+        const qImgs = qBtn ? Array.from(qBtn.querySelectorAll('img')).map(el => el.getAttribute('src') || '') : [];
+        const qAttrId = qBtn?.getAttribute('summon-id') || qBtn?.getAttribute('data-summon-id') || '';
+        const qObj = gStatus?.quick_summon || pJsn?.quick_summon;
+        const isQuickSummon = Boolean(
+          quickFlagFromData ||
+          matchesTz(qObj?.id || qObj?.summon_id || qAttrId, qObj?.name) ||
+          qImgs.some(src => src.includes('2040425000'))
+        );
+        const isQuickSummonReady = Boolean(
+          isQuickSummon &&
+          summonEnabled &&
+          qBtn &&
+          qBtn.offsetParent !== null &&
+          qBtn.classList.contains('qs-ready') &&
+          !qBtn.classList.contains('disabled') &&
+          !qBtn.classList.contains('btn-summon-unavailable')
+        );
+
+        // Scan MC condition buffs for active Triple Zero Wing stacks (7743_N White / 7742_N Black / 7758 Cancel Omen)
+        const rawPlayers = gStatus?.player?.param || pJsn?.player?.param;
+        const players = Array.isArray(rawPlayers) ? rawPlayers : (rawPlayers ? Object.values(rawPlayers) : []);
+        const mcBuffRaw = players[0]?.condition?.buff;
+        const mcBuffList = Array.isArray(mcBuffRaw) ? mcBuffRaw : (mcBuffRaw ? Object.values(mcBuffRaw) : []);
+        const mcBuffNames = mcBuffList.map((b: any) => String(b?.name || b?.status || b?.comment || '')).filter(Boolean);
+
+        return {
+          found,
+          slot,
+          isReady,
+          isQuickSummon,
+          isQuickSummonReady,
+          summonCallName,
+          explicitCallCount,
+          mcBuffNames,
+          mcBuffList,
+          mcBuffsInspected: Boolean(players[0]),
+        };
+      });
+
+      const wingInfo = extractTripleZeroWingStacks(snap.mcBuffList);
+      const effectiveWingStacks = wingInfo.stacks !== null ? wingInfo.stacks : (snap.mcBuffsInspected ? 0 : null);
+      const wingReady = effectiveWingStacks !== null && effectiveWingStacks >= 12;
+      const finalIsReady = snap.isReady && wingReady;
+
+      const resolved = resolveTripleZeroNextWing({
+        callCountThisBattle: fallbackCalls,
+        summonCallName: snap.summonCallName,
+        mcBuffNames: snap.mcBuffNames,
+        mcWingFromBuff: wingInfo.wing,
+        hasCancelOmenBuff: Boolean(wingInfo.canCancelOmen),
+        explicitCallCount: snap.explicitCallCount,
+      });
+
+      return {
+        found: snap.found,
+        slot: snap.slot,
+        isReady: finalIsReady,
+        isQuickSummon: snap.isQuickSummon,
+        isQuickSummonReady: snap.isQuickSummonReady && wingReady,
+        nextWing: resolved.wing,
+        nextCallNumber: resolved.nextCallNumber,
+        wingStacks: effectiveWingStacks,
+        mcBuffsInspected: Boolean(snap.mcBuffsInspected),
+      };
+    } catch {
+      return {
+        found: false,
+        slot: -1,
+        isReady: false,
+        isQuickSummon: false,
+        isQuickSummonReady: false,
+        nextWing: fallbackWing.wing,
+        nextCallNumber: fallbackWing.nextCallNumber,
+        wingStacks: null,
+        mcBuffsInspected: false,
+      };
+    }
+  }
+
+  /**
+   * Inspects alive enemies for any active Omen / interrupt condition and counts removable enemy buffs.
+   */
+  public async inspectEnemyOmenAndBuffs(): Promise<{ hasActiveOmen: boolean; enemyBuffCount: number }> {
+    try {
+      return await this.page.evaluate(() => {
+        const omenSelectors = '.prt-special-skill, .prt-omen, .prt-cancel-condition, .prt-interrupt-condition';
+        const omenDomActive = Array.from(document.querySelectorAll(omenSelectors)).some(el => {
+          const h = el as HTMLElement;
+          const st = window.getComputedStyle(h);
+          if (st.display === 'none' || st.visibility === 'hidden' || h.getBoundingClientRect().height <= 0) return false;
+          if (h.classList.contains('cancel') || h.classList.contains('canceled')) return false;
+          return String(h.innerText || '').trim().length > 0;
+        });
+
+        const stage = (window as any).stage;
+        const rawBosses = stage?.gGameStatus?.boss?.param || stage?.pJsnData?.boss?.param || [];
+        const bosses = Array.isArray(rawBosses) ? rawBosses : Object.values(rawBosses || {});
+        let jsOmenActive = false;
+        let maxBuffCount = 0;
+
+        for (const boss of bosses) {
+          if (!boss) continue;
+          if (boss.hp !== undefined && Number(boss.hp) <= 0) continue;
+
+          const special = boss.special_skill || boss.omen || boss.cancel_condition || boss.interrupt_condition;
+          if (special && typeof special === 'object' && Object.keys(special).length > 0) {
+            const isCanceled = special.cancel_flag === 1 || special.cancel_flag === true || special.is_canceled === true;
+            const sText = String(special.name || special.text || special.comment || '').trim();
+            if (!isCanceled && (sText.length > 0 || special.id || special.remain !== undefined)) {
+              jsOmenActive = true;
+            }
+          } else if (typeof special === 'string' && special.trim().length > 0) {
+            jsOmenActive = true;
+          }
+
+          const rawBuffs = boss.condition?.buff;
+          const buffList = Array.isArray(rawBuffs) ? rawBuffs : (rawBuffs ? Object.values(rawBuffs) : []);
+          const removableCount = buffList.filter((b: any) => {
+            if (!b) return false;
+            if (b.no_remove === 1 || b.no_remove === true) return false;
+            if (b.erase_flag === 0 || b.erase_flag === false) return false;
+            return true;
+          }).length;
+          if (removableCount > maxBuffCount) {
+            maxBuffCount = removableCount;
+          }
+        }
+
+        if (maxBuffCount === 0) {
+          const visibleDomBuffs = Array.from(
+            document.querySelectorAll('.prt-enemy-status .ico-buff, .prt-enemy-condition .ico-buff, .prt-target-status .img-ico-buff')
+          ).filter(el => {
+            const h = el as HTMLElement;
+            return window.getComputedStyle(h).display !== 'none' && h.getBoundingClientRect().width > 0;
+          }).length;
+          if (visibleDomBuffs > 0) {
+            maxBuffCount = visibleDomBuffs;
+          }
+        }
+
+        return {
+          hasActiveOmen: omenDomActive || jsOmenActive,
+          enemyBuffCount: maxBuffCount,
+        };
+      });
+    } catch {
+      return { hasActiveOmen: false, enemyBuffCount: 0 };
+    }
+  }
+
+  /**
+   * Calls Triple Zero via Quick Summon if set and ready, otherwise via its summon tray slot.
+   * Returns true only if Triple Zero was genuinely invoked during this call.
+   */
+  public async invokeTripleZeroSummon(slot: number, useQuickSummon: boolean): Promise<boolean> {
+    const beforeCount = this.ctx.state.tripleZeroCallsThisBattle || 0;
+    if (useQuickSummon) {
+      await this.handleQuickCall({
+        code: 'quick_call',
+        optional: true,
+        waitForNetwork: 'summon_result.json',
+      });
+      if ((this.ctx.state.tripleZeroCallsThisBattle || 0) > beforeCount) {
+        return true;
+      }
+    }
+
+    if (slot >= 1 && slot <= 6) {
+      await this.handleSummon({
+        code: 'summon',
+        slot,
+        target: 'Triple Zero',
+        optional: true,
+        waitForNetwork: 'summon_result.json',
+      });
+      return (this.ctx.state.tripleZeroCallsThisBattle || 0) > beforeCount;
+    }
+
+    return false;
   }
 
   /**
@@ -3143,6 +4582,7 @@ export class CombatExecutionService {
     }
   }
 
+  // Bagian ini mengatur aksi burst cepat: tap_ready, quick_call (short-circuit server), attack, reload sinkronisasi, dan click.
   /**
    * Taps the READY screen overlay / Auto button to trigger Full Auto, Turn action, or Attack.
    * Confirms whether the action (normal_attack_result.json or summon_result.json) fired from the READY tap;
@@ -3417,6 +4857,8 @@ export class CombatExecutionService {
    * Dispatches Quick Summon call.
    */
   public async handleQuickCall(step: WorkflowStep): Promise<boolean> {
+    await this.yieldIfUserIntervening();
+    if (this.ctx.state.stopRequested) return false;
     (this.ctx.state as any).lastAttackReloadedAt = 0;
     const stepStart = Date.now();
     const runNum = (this.ctx.state.totalCompletedRuns || 0) + 1;
@@ -3444,10 +4886,30 @@ export class CombatExecutionService {
     }
 
     const maxAttempts = step.retries || (step.ensureCast ? 3 : 2);
+    let quickIsTripleZero = false;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       if (this.ctx.state.stopRequested) return false;
       const qBtn = await this.page.waitForSelector('.btn-quick-summon, #js-btn-quick-summon', { visible: true, timeout: 2500 }).catch(() => null);
       if (!qBtn) break;
+
+      if (!quickIsTripleZero) {
+        quickIsTripleZero = await this.page.evaluate(() => {
+          const btn = document.querySelector('.btn-quick-summon, #js-btn-quick-summon') as HTMLElement | null;
+          const imgs = btn ? Array.from(btn.querySelectorAll('img')).map(el => el.getAttribute('src') || '') : [];
+          const attrId = btn?.getAttribute('summon-id') || btn?.getAttribute('data-summon-id') || '';
+          const stage = (window as any).stage;
+          const gStatus = stage?.gGameStatus;
+          const pJsn = stage?.pJsnData;
+          const qs = gStatus?.quick_summon || pJsn?.quick_summon;
+          const qsId = String(qs?.id || qs?.summon_id || attrId || '');
+          const qsName = String(qs?.name || '');
+          return (
+            qsId.includes('2040425000') ||
+            imgs.some(src => src.includes('2040425000')) ||
+            /triple\s*zero|トリプルゼロ|\b000\b/i.test(qsName)
+          );
+        }).catch(() => false);
+      }
 
       const isUnavailable = await qBtn.evaluate((el: any) => {
         return el.classList.contains('btn-summon-unavailable') ||
@@ -3459,6 +4921,9 @@ export class CombatExecutionService {
 
       if (isUnavailable) {
         console.log('[Workflow] Quick Summon button disabled or already invoked this turn. Continuing...');
+        if (attempt > 1 && quickIsTripleZero) {
+          this.ctx.state.tripleZeroCallsThisBattle = (this.ctx.state.tripleZeroCallsThisBattle || 0) + 1;
+        }
         this.stepMonitor.recordStepReceipt({
           runNumber: runNum,
           stepNumber: stepNum,
@@ -3477,11 +4942,21 @@ export class CombatExecutionService {
 
       const netPromise = this.deps.combatResolution.waitForNetworkResponseAndPayload(step.waitForNetwork || 'summon_result.json', 4000);
       await humanizedClick(this.page, qBtn).catch(() => null);
+      await new Promise(r => setTimeout(r, isTurbo ? 100 : 150));
       await qBtn.evaluate((el: any) => {
+        const gStatus = (window as any).stage?.gGameStatus;
+        if (gStatus && (gStatus.lock || gStatus.btn_lock || gStatus.attacking)) return;
+        const unavailable =
+          el.classList.contains('btn-summon-unavailable') ||
+          el.classList.contains('off') ||
+          el.classList.contains('disabled') ||
+          el.getAttribute('aria-disabled') === 'true' ||
+          el.style.opacity === '0.5';
+        if (unavailable) return;
         if (window.scrollX !== 0) window.scrollTo(0, window.scrollY);
         const $ = (window as any).$ || (window as any).Zepto;
         if ($) $(el).trigger('tap');
-        el.click();
+        else el.click();
       }).catch(() => null);
       const netRes = await netPromise;
 
@@ -3506,6 +4981,31 @@ export class CombatExecutionService {
         if (qDmg > 0) {
           qHonors = Math.floor(qDmg / 100);
           this.ctx.state.currentScore += qHonors;
+        }
+        const quickOutcome = this.deps.combatResolution.recordServerPayloadOutcome(netRes.json, 'Quick Summon');
+        if (quickOutcome.battleEnded || this.ctx.state.serverBattleEnded) {
+          this.stepMonitor.recordStepReceipt({
+            runNumber: runNum,
+            stepNumber: stepNum,
+            step,
+            status: netRes.resolved ? 'CONFIRMED_NETWORK' : 'CONFIRMED_STATE_MUTATION',
+            verified: true,
+            attempts: attempt,
+            durationMs: Date.now() - stepStart,
+            damageDealt: qDmg,
+            honorsGained: qHonors,
+            preState,
+            networkConfirmed: netRes.resolved,
+            stateMutated: true,
+            reason: 'Boss defeated by quick summon (server confirmed)'
+          });
+          if (quickIsTripleZero) {
+            this.ctx.state.tripleZeroCallsThisBattle = (this.ctx.state.tripleZeroCallsThisBattle || 0) + 1;
+          }
+          console.log(
+            `[Combat] 🏆 Boss defeated by Quick Summon (server confirmed: ${quickOutcome.reason || this.ctx.state.serverBattleEndedReason || 'ended'}). Skipping remaining animation...`
+          );
+          return true;
         }
       }
 
@@ -3538,6 +5038,10 @@ export class CombatExecutionService {
         stateMutated: qDmg > 0 || postState.bossHp < preState.bossHp
       });
 
+      if (quickIsTripleZero && (netRes.resolved || qDmg > 0 || postState.bossHp < preState.bossHp)) {
+        this.ctx.state.tripleZeroCallsThisBattle = (this.ctx.state.tripleZeroCallsThisBattle || 0) + 1;
+      }
+
       await this.deps.combatResolution.getAndLogEnemyHp('Quick Call');
       return true;
     }
@@ -3563,6 +5067,8 @@ export class CombatExecutionService {
    * network confirmation (normal_attack_result.json), and an automated retry loop.
    */
   public async handleAttack(step: WorkflowStep): Promise<boolean> {
+    await this.yieldIfUserIntervening();
+    if (this.ctx.state.stopRequested) return false;
     (this.ctx.state as any).lastAttackReloadedAt = 0;
     const isTurbo = this.ctx.template?.speedProfile === 'turbo' || getSpeedProfile() === 'turbo';
 
@@ -3832,6 +5338,8 @@ export class CombatExecutionService {
       const json = netResult.json;
 
       if (json) {
+        this.deps.observeBossTurnPayload?.(json, 'attack');
+        this.deps.combatResolution.recordServerPayloadOutcome(json, 'Attack');
         if (json.user_id && !this.ctx.state.myUserId) this.ctx.state.myUserId = String(json.user_id);
         let directPoint: number | null = null;
 
@@ -4103,6 +5611,8 @@ export class CombatExecutionService {
    * Instant reload (F5) to skip animation frames.
    */
   public async handleReload(step: WorkflowStep): Promise<boolean> {
+    await this.yieldIfUserIntervening();
+    if (this.ctx.state.stopRequested) return false;
     const isTurbo = this.ctx.template?.speedProfile === 'turbo' || getSpeedProfile() === 'turbo';
     const lastAttackReloadedAt = Number((this.ctx.state as any).lastAttackReloadedAt || 0);
     const alreadyReloadedByAttack = lastAttackReloadedAt > 0 && (Date.now() - lastAttackReloadedAt < 2000);
@@ -4111,6 +5621,13 @@ export class CombatExecutionService {
     if (alreadyReloadedByAttack) {
       console.log('[Combat] ⏩ Skipping redundant F5 reload (already reloaded during attack verification).');
     } else {
+      if (this.ctx.state.serverBattleEnded) {
+        const { stillInCombat } = await this.deps.combatResolution.waitForPostKillSettlementBeforeReload();
+        if (!stillInCombat) {
+          console.log('[Combat] Skipping post-kill F5 reload (battle already transitioned to result screen).');
+          return true;
+        }
+      }
       await Promise.all([
         this.page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => null),
         this.page.evaluate(() => location.reload()).catch(() => null)
@@ -4244,6 +5761,8 @@ export class CombatExecutionService {
     return step.optional ? true : false;
   }
 
+  // [Fixed] Bagian ini mengatur penjaga target honors minimum dan penutup akhir battle termasuk safety-net reload.
+  // Verifikasi: tests/unit/combat-outcome.test.ts
   /**
    * Honors Guard: continues combat attack loop until minimum required honors are attained.
    */
@@ -4337,6 +5856,17 @@ export class CombatExecutionService {
   public async ensureBattleConcluded(maxExtraTurns = 10): Promise<boolean> {
     let isEnded = await this.deps.combatResolution.isBattleEnded();
     if (isEnded) return true;
+
+    if (await this.deps.combatResolution.isCombatUiLockedOrAnimating()) {
+      console.log('[Combat] Burst steps completed while UI is still animating/locked. Reloading once to verify server battle conclusion...');
+      await this.handleReload({ code: 'reload' });
+      await logNormalDelay(300, 0.1);
+      isEnded = await this.deps.combatResolution.isBattleEnded();
+      if (isEnded) {
+        console.log('[Combat] Battle already concluded on server after animation sync reload.');
+        return true;
+      }
+    }
 
     console.log('[Combat] Burst steps completed, verifying battle conclusion...');
     let extraTurn = 0;

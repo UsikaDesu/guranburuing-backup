@@ -6,6 +6,196 @@ import { SentinelWatchdog } from '../../sentinel-watchdog.js';
 import { humanizedClick, logNormalDelay } from '../../human-motor.js';
 import { ScreenAnalysisResult, QuestStartRecoveryResult, ScreenCondition, UniversalContext } from './types.js';
 
+export interface StaminaButtonCandidate {
+  index: number;
+  itemId?: string | null;
+  imgSrc?: string | null;
+  text?: string | null;
+  className?: string | null;
+  disabled?: boolean;
+}
+
+export interface HalfElixirSelectionResult {
+  action: 'USE_HALF_ELIXIR' | 'HALF_ELIXIR_DEPLETED' | 'NO_MODAL';
+  selectedIndex: number | null;
+  reason: string;
+}
+
+// Bagian ini mengatur seleksi ketat khusus Half Elixir agar bot tidak pernah menyentuh Full Elixir atau Crystal.
+export function selectHalfElixirCandidate(
+  hasStaminaModal: boolean,
+  candidates: StaminaButtonCandidate[]
+): HalfElixirSelectionResult {
+  if (!hasStaminaModal) {
+    return {
+      action: 'NO_MODAL',
+      selectedIndex: null,
+      reason: 'No stamina modal visible'
+    };
+  }
+
+  for (const c of candidates) {
+    if (!c) continue;
+    const itemId = String(c.itemId ?? '').trim();
+    const imgSrc = String(c.imgSrc ?? '').trim();
+    const rawText = String(c.text ?? '');
+    const className = String(c.className ?? '');
+
+    if (c.disabled || /\b(disable|disabled|off)\b/i.test(className)) {
+      continue;
+    }
+
+    if (
+      itemId === '1' ||
+      /crystal|宝晶石|mobacoin|モバコイン|shop|ショップ|purchase|購入/i.test(rawText) ||
+      /(?:in\s*stock|left|所持数|残り)\s*[:：]?\s*0\b/i.test(rawText)
+    ) {
+      continue;
+    }
+
+    const isHalfElixir =
+      itemId === '2' ||
+      /\/item\/normal\/[a-z]+\/2\.(?:jpg|png)/i.test(imgSrc) ||
+      /half\s*elixir|エリクシールハーフ/i.test(rawText) ||
+      (/\bindex-1\b/i.test(className) &&
+        itemId !== '1' &&
+        !/\bfull\s*elixir\b|エリクシール(?!ハーフ)/i.test(rawText));
+
+    if (isHalfElixir) {
+      return {
+        action: 'USE_HALF_ELIXIR',
+        selectedIndex: c.index,
+        reason: 'Matched Half Elixir'
+      };
+    }
+  }
+
+  return {
+    action: 'HALF_ELIXIR_DEPLETED',
+    selectedIndex: null,
+    reason: 'Half Elixir depleted (0); refusing Full Elixir or Crystal'
+  };
+}
+
+/**
+ * Inspects DOM in O(1) for a visible AP recovery modal; if present, uses ONLY Half Elixir
+ * (strictly refusing Full Elixir & Crystal) with zero added delay when no modal is open.
+ */
+export async function tryReplenishHalfElixirOnPage(
+  page: Page,
+  options?: { autoReplenishAp?: boolean }
+): Promise<'NO_MODAL' | 'USED' | 'DEPLETED'> {
+  const scan = await page.evaluate(() => {
+    const isVisible = (el: HTMLElement | null): boolean => {
+      if (!el || el.offsetParent === null) return false;
+      const st = window.getComputedStyle(el);
+      return st.display !== 'none' && st.visibility !== 'hidden';
+    };
+
+    const popStamina = document.querySelector('.pop-stamina') as HTMLElement | null;
+    const genericPop = document.querySelector('.pop-usual.pop-show, .pop-usual') as HTMLElement | null;
+    const modalRoot = (isVisible(popStamina) ? popStamina : null) || (isVisible(genericPop) ? genericPop : null);
+    if (!modalRoot) {
+      return { hasStaminaModal: false, candidates: [] as any[] };
+    }
+
+    const modalBtns = Array.from(
+      modalRoot.querySelectorAll('.btn-use-full, .btn-use-item, .btn-usual-use, .btn-usual-ok.se-use')
+    ) as HTMLElement[];
+    const visibleBtns = modalBtns.filter(b => isVisible(b));
+
+    const rootText = (modalRoot.innerText || modalRoot.textContent || '').toLowerCase();
+    const looksLikeStamina =
+      modalRoot.classList.contains('pop-stamina') ||
+      (visibleBtns.length > 0 &&
+        (rootText.includes('half elixir') ||
+          rootText.includes('elixir') ||
+          rootText.includes('not enough ap') ||
+          rootText.includes('ap') ||
+          rootText.includes('エリクシール')));
+
+    if (!looksLikeStamina) {
+      return { hasStaminaModal: false, candidates: [] as any[] };
+    }
+
+    const candidates = visibleBtns.map((btn, idx) => {
+      const container = (btn.closest('.prt-item-list, .lis-item, .prt-stamina-item, .prt-use-item, li, .prt-item') ||
+        btn.parentElement ||
+        btn) as HTMLElement;
+      const img = container.querySelector('img') || btn.querySelector('img');
+      const itemId =
+        btn.getAttribute('data-item-id') ||
+        btn.getAttribute('item-id') ||
+        container.getAttribute('data-item-id') ||
+        container.getAttribute('item-id') ||
+        '';
+      return {
+        index: idx,
+        itemId,
+        imgSrc: img?.getAttribute('src') || '',
+        text: (container.innerText || btn.innerText || container.textContent || '').trim(),
+        className: `${container.className || ''} ${btn.className || ''}`.trim(),
+        disabled:
+          btn.hasAttribute('disabled') ||
+          btn.getAttribute('aria-disabled') === 'true' ||
+          btn.classList.contains('disable') ||
+          btn.classList.contains('disabled') ||
+          btn.classList.contains('off')
+      };
+    });
+
+    return { hasStaminaModal: true, candidates };
+  }).catch(() => ({ hasStaminaModal: false, candidates: [] as StaminaButtonCandidate[] }));
+
+  const decision = selectHalfElixirCandidate(scan.hasStaminaModal, scan.candidates);
+  if (decision.action === 'NO_MODAL') {
+    return 'NO_MODAL';
+  }
+
+  if (options?.autoReplenishAp === false || decision.action === 'HALF_ELIXIR_DEPLETED' || decision.selectedIndex === null) {
+    console.warn(`[Workflow] ${decision.reason}`);
+    return 'DEPLETED';
+  }
+
+  const clicked = await page.evaluate((targetIdx: number) => {
+    const popStamina = document.querySelector('.pop-stamina') as HTMLElement | null;
+    const genericPop = document.querySelector('.pop-usual.pop-show, .pop-usual') as HTMLElement | null;
+    const isVisible = (el: HTMLElement | null): boolean => {
+      if (!el || el.offsetParent === null) return false;
+      const st = window.getComputedStyle(el);
+      return st.display !== 'none' && st.visibility !== 'hidden';
+    };
+    const modalRoot = (isVisible(popStamina) ? popStamina : null) || (isVisible(genericPop) ? genericPop : null);
+    if (!modalRoot) return false;
+    const visibleBtns = (
+      Array.from(
+        modalRoot.querySelectorAll('.btn-use-full, .btn-use-item, .btn-usual-use, .btn-usual-ok.se-use')
+      ) as HTMLElement[]
+    ).filter(b => isVisible(b));
+    const target = visibleBtns[targetIdx];
+    if (!target) return false;
+    const $ = (window as any).$ || (window as any).Zepto;
+    if ($) $(target).trigger('tap');
+    else target.click();
+    return true;
+  }, decision.selectedIndex).catch(() => false);
+
+  if (!clicked) {
+    return 'DEPLETED';
+  }
+
+  await logNormalDelay(350, 0.1);
+  const confirmAp = await page.waitForSelector(
+    '.pop-usual:not(.pop-deck):not(.prt-deck):not(.pop-stamina) .btn-usual-ok, .pop-use-item .btn-usual-ok',
+    { visible: true, timeout: 1000 }
+  ).catch(() => null);
+  if (confirmAp) {
+    await humanizedClick(page, confirmAp).catch(() => null);
+    await logNormalDelay(350, 0.1);
+  }
+  return 'USED';
+}
+
 export interface IScreenDiagnosticCallbacks {
   resolveLingeringRaidLimit: (logPath: string, currentRuns: number) => Promise<boolean>;
   claimPendingBattles: (logPath: string, currentRuns: number, returnUrl?: string) => Promise<number>;
@@ -382,32 +572,36 @@ export class ScreenDiagnosticService {
 
       case 'AP_DEPLETED': {
         if (autoReplenishAp) {
-          console.log('[Deep Analysis] 🧪 Auto-replenishing AP with Half-Elixir...');
-          const clicked = await this.page.evaluate(() => {
-            const btn = document.querySelector('.btn-use-item.btn-usual-use, .btn-usual-ok.se-use, .pop-usual .btn-usual-ok') as HTMLElement;
-            if (btn && btn.offsetParent !== null) {
-              const $ = (window as any).$ || (window as any).Zepto;
-              if ($) $(btn).trigger('tap');
-              btn.click();
-              return true;
-            }
-            return false;
-          }).catch(() => false);
-
-          if (clicked) {
-            await logNormalDelay(400, 0.1);
-            const confirmBtn = await this.page.waitForSelector('.pop-usual .btn-usual-ok', { visible: true, timeout: 3000 }).catch(() => null);
-            if (confirmBtn) {
-              await humanizedClick(this.page, confirmBtn);
-              await logNormalDelay(500, 0.12);
-            }
+          console.log('[Deep Analysis] 🧪 Auto-replenishing AP with Half-Elixir only...');
+          const apOutcome = await tryReplenishHalfElixirOnPage(this.page, { autoReplenishAp });
+          if (apOutcome === 'USED') {
             recovered = true;
             reason = 'Auto-replenished AP with Half-Elixir';
           } else {
-            reason = 'AP replenishment modal found but elixir button unclickable';
+            await this.page.evaluate(() => {
+              const cancelBtn = document.querySelector(
+                '.pop-stamina .btn-usual-cancel, .pop-stamina .btn-close, .pop-usual .btn-usual-cancel'
+              ) as HTMLElement | null;
+              if (cancelBtn && cancelBtn.offsetParent !== null) {
+                const $ = (window as any).$ || (window as any).Zepto;
+                if ($) $(cancelBtn).trigger('tap');
+                else cancelBtn.click();
+              }
+            }).catch(() => null);
+            reason = 'Half Elixir depleted (0); refusing Full Elixir or Crystal';
             isFatal = true;
           }
         } else {
+          await this.page.evaluate(() => {
+            const cancelBtn = document.querySelector(
+              '.pop-stamina .btn-usual-cancel, .pop-stamina .btn-close, .pop-usual .btn-usual-cancel'
+            ) as HTMLElement | null;
+            if (cancelBtn && cancelBtn.offsetParent !== null) {
+              const $ = (window as any).$ || (window as any).Zepto;
+              if ($) $(cancelBtn).trigger('tap');
+              else cancelBtn.click();
+            }
+          }).catch(() => null);
           reason = 'AP depleted and autoReplenishAp is disabled';
           isFatal = true;
         }

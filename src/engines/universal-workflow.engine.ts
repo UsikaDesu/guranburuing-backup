@@ -1,4 +1,11 @@
 // src/engines/universal-workflow.engine.ts
+// Peta file:
+// - Kelas UniversalWorkflowEngine & inisialisasi state: manajemen state run dan sub-service
+// - saveLiveBattleCheckpoint & prepareStartupMidBattleResume: checkpoint & pemulihan battle terputus
+// - ensureViewportAndMobile: kalibrasi viewport & touch Chromium windowed/headless
+// - runLoop: loop utama run, reset state per-run, fase start -> pipeline -> settlement hasil
+// - executeStepPipeline & executeSingleStepInternal: eksekusi step berurutan dan dispatcher aksi
+// - Bagian bawah kelas: delegasi facade ke sub-service demi kompatibilitas pemanggil lama
 import { Page, HTTPResponse } from 'puppeteer-core';
 import fs from 'fs';
 import path from 'path';
@@ -39,7 +46,10 @@ import {
   RoutineExecutionService,
   UniversalTelemetryService,
   StepExecutionMonitorService,
-  BattleCheckpointService
+  BattleCheckpointService,
+  BossIntelService,
+  installUserInterventionMonitor,
+  waitForUserInterventionCooldown
 } from './universal/index.js';
 
 export interface WorkflowLoopOptions {
@@ -107,7 +117,20 @@ export class UniversalWorkflowEngine {
       consecutiveEmptyRaidSearches: 0,
       deadRaidIds: new Map<string, number>(),
       playerName,
-      lastAttackLockoutExpires: 0
+      lastAttackLockoutExpires: 0,
+      tripleZeroCallsThisBattle: 0,
+      utopiaFieldCastTurn: null,
+      raidStickerSentThisBattle: false,
+      ulfhedinnCastTurnByChar: {},
+      serverBattleEnded: false,
+      serverBattleEndedReason: undefined,
+      serverBattleEndedAt: 0,
+      serverBossHp: null,
+      serverBossMaxHp: null,
+      currentBattleWave: 1,
+      totalBattleWaves: template.waves || 1,
+      currentWaveBossCount: 1,
+      lastWaveAdvanceAt: 0
     };
 
     this.ctx = {
@@ -158,7 +181,11 @@ export class UniversalWorkflowEngine {
       combatResolution: this.combatResolution,
       stepMonitor: this.stepMonitor,
       executeSingleStep: (s, num, runNum) => this.executeSingleStep(s, num, runNum),
-      isManualWorkflow: () => this.isManualWorkflow()
+      isManualWorkflow: () => this.isManualWorkflow(),
+      observeBossTurnPayload: (payload, kind) => {
+        const qId = this.template.questId ? String(this.template.questId) : null;
+        this.telemetry.getBossIntel().observeTurnResponse(payload, kind, qId);
+      },
     });
 
     this.telemetry = new UniversalTelemetryService(this.ctx, {
@@ -175,6 +202,7 @@ export class UniversalWorkflowEngine {
     });
 
     this.telemetry.setupResponseListener();
+    void installUserInterventionMonitor(this.ctx.page).catch(() => null);
   }
 
   // --- Dynamic property delegates for backward compatibility ---
@@ -245,10 +273,14 @@ export class UniversalWorkflowEngine {
     this.ctx.updatePage(newPage);
     this.screenDiagnostic.updatePage(newPage);
     this.telemetry.setupResponseListener();
+    void installUserInterventionMonitor(newPage).catch(() => null);
+    void this.ensureViewportAndMobile().catch(() => null);
     this.reconnectDetected = true;
     console.log(`[Workflow] [${this.accountId}] 🔄 Koneksi browser pulih setelah sleep/disconnect. Menyiapkan pemulihan titik terakhir...`);
   }
 
+  // [Fixed] Bagian ini mengatur penyimpanan checkpoint battle dan pemulihan saat resume/disconnect.
+  // Verifikasi: tests/unit/battle-checkpoint.test.ts
   private async saveLiveBattleCheckpoint(
     runNumber: number,
     activeStepIndex: number,
@@ -287,8 +319,9 @@ export class UniversalWorkflowEngine {
   private async prepareStartupMidBattleResume(): Promise<void> {
     try {
       if (await this.sentinel.inspectForVerification()) {
-        console.warn('[Workflow] 🛑 CAPTCHA detected on startup. Skipping mid-battle resume to preserve puzzle for operator.');
-        return;
+        console.warn('[Workflow] 🛑 CAPTCHA detected on startup. Pausing mid-battle resume until user solves CAPTCHA...');
+        await this.sentinel.assertSafe();
+        if (this.ctx.state.stopRequested) return;
       }
 
       const clickedRestartModal = await this.page.evaluate(() => {
@@ -341,26 +374,38 @@ export class UniversalWorkflowEngine {
         console.log(
           `[Workflow] [Resume] ⚠️ ${decision.reason}. Membersihkan battle lama sebelum memulai preset "${this.template.name}"...`
         );
-        await this.prepareStartupMidBattleResume();
+        await this.combatResolution.resolveLingeringState();
         BattleCheckpointService.markCompleted(this.accountId);
         return;
       }
 
-      await this.prepareStartupMidBattleResume();
+      await this.combatResolution.resolveLingeringState();
     } catch {
-      await this.prepareStartupMidBattleResume();
+      await this.combatResolution.resolveLingeringState();
     }
   }
 
   public async ensureViewportAndMobile(): Promise<void> {
     try {
-      await this.page.setViewport({
-        width: config.VIEWPORT_WIDTH || 360,
-        height: config.VIEWPORT_HEIGHT || 720,
-        isMobile: true,
-        hasTouch: true,
-        deviceScaleFactor: 1
-      });
+      if (config.isProduction) {
+        await this.page.setViewport({
+          width: 400,
+          height: 640,
+          isMobile: false,
+          hasTouch: true,
+          deviceScaleFactor: 1.5
+        });
+        return;
+      }
+
+      // Mode lokal (Windowed maupun Headless) sudah membuka window 600x960 dengan zoom host 150%,
+      // sehingga override viewport dibersihkan agar tidak terjadi zoom ganda saat awal start maupun recycle tab.
+      const rawClient = (this.page as any)._client;
+      const client = typeof rawClient === 'function' ? rawClient.call(this.page) : rawClient;
+      if (client && typeof client.send === 'function') {
+        await client.send('Emulation.clearDeviceMetricsOverride').catch(() => null);
+        await client.send('Emulation.setTouchEmulationEnabled', { enabled: true }).catch(() => null);
+      }
     } catch {
       // In mock tests or disconnected pages
     }
@@ -373,6 +418,7 @@ export class UniversalWorkflowEngine {
 
   private setupResponseListener(): void {
     this.telemetry.setupResponseListener();
+    void installUserInterventionMonitor(this.ctx.page).catch(() => null);
   }
 
   public extractTurnDamage(data: any): number {
@@ -419,6 +465,7 @@ export class UniversalWorkflowEngine {
     return Math.floor(Math.random() * (max - min + 1)) + min;
   }
 
+  // Bagian ini mengatur loop run utama, reset state per-run, dan fase start -> pipeline -> settlement hasil.
   public async runLoop(options: WorkflowLoopOptions = {}): Promise<WorkflowSummary> {
     const {
       runs = this.template.defaultRuns || 100,
@@ -526,8 +573,10 @@ export class UniversalWorkflowEngine {
     const stopAtMs = Number.isFinite(rawStopAtMs) && rawStopAtMs > 0 ? rawStopAtMs : 0;
     const stopSignalFile = String(process.env.GBF_STOP_SIGNAL_FILE || '').trim();
     const isGracefulStopSignaled = (): boolean => Boolean(stopSignalFile && fs.existsSync(stopSignalFile));
+    this.sentinel?.setStopChecker?.(() => this.ctx.state.stopRequested || isGracefulStopSignaled());
 
-    while (totalCompleted < runs && !this.ctx.state.stopRequested) {
+    try {
+      while (totalCompleted < runs && !this.ctx.state.stopRequested) {
       if (isGracefulStopSignaled()) {
         console.log(`[Workflow] 🛑 Graceful stop requested before starting Run ${totalCompleted + 1}. Stopping cleanly.`);
         break;
@@ -553,6 +602,17 @@ export class UniversalWorkflowEngine {
       this.ctx.state.currentBattleHadEternitySand = false;
       this.ctx.state.currentBattleHadBlueChest = false;
       this.ctx.state.totalCompletedRuns = totalCompleted;
+      this.ctx.state.tripleZeroCallsThisBattle = 0;
+      this.ctx.state.utopiaFieldCastTurn = null;
+      this.ctx.state.serverBattleEnded = false;
+      this.ctx.state.serverBattleEndedReason = undefined;
+      this.ctx.state.serverBattleEndedAt = 0;
+      this.ctx.state.serverBossHp = null;
+      this.ctx.state.serverBossMaxHp = null;
+      this.ctx.state.currentBattleWave = 1;
+      this.ctx.state.totalBattleWaves = this.template.waves || 1;
+      this.ctx.state.currentWaveBossCount = 1;
+      this.ctx.state.lastWaveAdvanceAt = 0;
 
       if (this.ctx.state.stopRequested) break;
 
@@ -791,6 +851,9 @@ export class UniversalWorkflowEngine {
         customDelayMs: customInterRun,
         humanMotor: this.template.humanMotor !== false
       });
+      }
+    } finally {
+      this.sentinel?.setStopChecker?.(null);
     }
 
     const totalDurationMs = Date.now() - startTime;
@@ -807,6 +870,7 @@ export class UniversalWorkflowEngine {
     };
   }
 
+  // Bagian ini mengatur eksekusi step berurutan, reset state awal pipeline, dan guard early-exit saat boss mati.
   private async executeStepPipeline(runNumber: number, startStepIndex = 0): Promise<boolean> {
     this.ctx.state.currentScore = 0;
     this.ctx.state.currentTurn = 1;
@@ -815,6 +879,10 @@ export class UniversalWorkflowEngine {
     this.stepMonitor.beginRun(runNumber);
     if (startStepIndex === 0) {
       this.recentCheckpointActions = [];
+      this.ctx.state.tripleZeroCallsThisBattle = 0;
+      this.ctx.state.utopiaFieldCastTurn = null;
+      this.ctx.state.raidStickerSentThisBattle = false;
+      this.ctx.state.ulfhedinnCastTurnByChar = {};
     }
     await this.saveLiveBattleCheckpoint(runNumber, startStepIndex, startStepIndex - 1);
     let recoveryAttempts = 0;
@@ -824,6 +892,13 @@ export class UniversalWorkflowEngine {
       const firstStepAction = this.template.steps[0]?.code || this.template.steps[0]?.action;
       if (this.template.mode !== 'routine' && firstStepAction !== 'tap_ready') {
         await this.combatResolution.ensureInitialCombatReady();
+        const domMarkers = await BossIntelService.inspectDomHpBarMarkers(this.page);
+        if (domMarkers.length > 0) {
+          this.telemetry.getBossIntel().mergeDomMarkers(domMarkers);
+        }
+        if (startStepIndex === 0) {
+          await this.combatExecution.sendBattleStartRaidSticker();
+        }
       }
 
       for (let i = startStepIndex; i < this.template.steps.length; i++) {
@@ -980,8 +1055,9 @@ export class UniversalWorkflowEngine {
               await new Promise(r => setTimeout(r, 1000));
             }
             if (await this.sentinel.inspectForVerification()) {
-              console.warn('[Workflow] [Recovery] 🛑 CAPTCHA terdeteksi saat pemulihan. Menghentikan pemulihan agar user dapat menyelesaikan CAPTCHA.');
-              return false;
+              console.warn('[Workflow] [Recovery] 🛑 CAPTCHA terdeteksi saat pemulihan. Menunggu user menyelesaikan CAPTCHA...');
+              await this.sentinel.assertSafe();
+              if (this.ctx.state.stopRequested) return false;
             }
             let liveBattle = await this.checkpointService.inspectLiveBattle(this.page);
             if (liveBattle.hasNetworkError) {
@@ -1127,6 +1203,11 @@ export class UniversalWorkflowEngine {
   }
 
   public async executeSingleStep(step: WorkflowStep, stepNum: number, runNumber: number): Promise<boolean> {
+    await waitForUserInterventionCooldown(this.ctx.page, {
+      shouldAbort: () => this.ctx.state.stopRequested,
+    });
+    if (this.ctx.state.stopRequested) return false;
+
     this.ctx.state.activeStepNum = stepNum;
     const stepStart = Date.now();
     const beforeCount = this.ctx.state.currentRunStepReceipts?.length || 0;
@@ -1169,6 +1250,7 @@ export class UniversalWorkflowEngine {
     return ok;
   }
 
+  // Bagian ini mengatur dispatcher eksekusi tiap kode aksi step (skill, summon, attack, auto, routine).
   private async executeSingleStepInternal(step: WorkflowStep, stepNum: number, runNumber: number): Promise<boolean> {
     const actionCode = step.code || step.action;
 

@@ -1,9 +1,16 @@
 // src/engines/universal/telemetry.service.ts
+// Peta file:
+// - syncInGamePlayerName: membaca nama in-game pemain dari DOM untuk sinkronisasi honors
+// - setupResponseListener: interceptor HTTP combat (start, attack, ability, summon, result) & pemicu outcome server
+// - checkForGoldBarDrop, checkForEternitySandDrop, broadcast*: deteksi loot langka dari payload JSON & notifikasi alert
+// - ensureLogDirExists & appendRunLog: pencatatan ringkasan setiap run ke file log markdown
 import { Page, HTTPResponse } from 'puppeteer-core';
 import fs from 'fs';
 import path from 'path';
 import { UniversalContext } from './types.js';
 import { CombatResolutionService } from './combat-resolution.service.js';
+import { BossIntelService } from './boss-intel.service.js';
+import { StatusCatalogService } from './status-catalog.service.js';
 import { goldBarTracker } from '../../services/telemetry/gold-bar-tracker.service.js';
 import { eternitySandTracker } from '../../services/telemetry/eternity-sand-tracker.service.js';
 import { LootTrackerService } from '../../services/telemetry/loot-tracker.service.js';
@@ -19,11 +26,16 @@ export interface UniversalTelemetryCallbacks {
 export class UniversalTelemetryService {
   private responseHandler?: (res: HTTPResponse) => Promise<void>;
   private readonly verifiedLogDirs = new Set<string>();
+  private readonly bossIntel = new BossIntelService();
 
   constructor(
     private ctx: UniversalContext,
     private callbacks: UniversalTelemetryCallbacks
   ) {}
+
+  public getBossIntel(): BossIntelService {
+    return this.bossIntel;
+  }
 
   private get page(): Page {
     return this.ctx.page;
@@ -68,6 +80,9 @@ export class UniversalTelemetryService {
     return this.ctx.state.playerName || this.ctx.accountId;
   }
 
+  // [Fixed] Bagian ini mengatur listener HTTP respon GBF (start, attack, ability, summon, result)
+  // termasuk pencatatan outcome server-authoritative sebelum early-return solo quest.
+  // Verifikasi: tests/unit/combat-outcome.test.ts
   public setupResponseListener(): void {
     if (!this.page || typeof this.page.on !== 'function') return;
     this.detachResponseListener();
@@ -85,10 +100,17 @@ export class UniversalTelemetryService {
           this.ctx.state.networkSequenceId = (this.ctx.state.networkSequenceId || 0) + 1;
           const json = await res.json().catch(() => null);
           if (json) {
+            const prevRaidId = this.ctx.state.currentRaidId;
+            const raidIdChanged = Boolean(json.raid_id && String(json.raid_id) !== prevRaidId);
             if (json.raid_id) {
               this.ctx.state.currentRaidId = String(json.raid_id);
               this.ctx.sentinel?.setSessionContext?.({ raidId: this.ctx.state.currentRaidId });
             }
+
+            CombatResolutionService.applyServerPayloadOutcome(this.ctx, json, 'battle_start', {
+              isBattleStart: true,
+              raidIdChanged
+            });
 
             if (json.user_id && !this.ctx.state.myUserId) this.ctx.state.myUserId = String(json.user_id);
             let memberPoint: number | null = null;
@@ -118,6 +140,9 @@ export class UniversalTelemetryService {
             if (serverPoint !== null) this.ctx.state.currentScore = Math.max(this.ctx.state.currentScore, serverPoint);
             if (json.turn !== undefined) this.ctx.state.currentTurn = Number(json.turn);
             else if (json.status?.turn !== undefined) this.ctx.state.currentTurn = Number(json.status.turn);
+            const qId = this.ctx.template.questId ? String(this.ctx.template.questId) : null;
+            this.bossIntel.beginBattle(json, [], qId);
+            StatusCatalogService.observeBattlePayload(json, this.ctx.template.name);
           }
         }
 
@@ -154,6 +179,11 @@ export class UniversalTelemetryService {
                 (typeof json.point_info?.user_point === 'number' && json.point_info.user_point > 0 ? json.point_info.user_point : null) ??
                 (typeof json.player?.point === 'number' && json.player.point > 0 ? json.player.point : null);
             }
+
+            const qIdAtk = this.ctx.template.questId ? String(this.ctx.template.questId) : null;
+            this.bossIntel.observeTurnResponse(json, 'attack', qIdAtk);
+            StatusCatalogService.observeBattlePayload(json, this.ctx.template.name);
+            CombatResolutionService.applyServerPayloadOutcome(this.ctx, json, 'normal_attack_result.json');
 
             if (this.callbacks.isSoloQuest()) {
               if (json.status?.turn !== undefined) this.ctx.state.currentTurn = Number(json.status.turn);
@@ -202,6 +232,11 @@ export class UniversalTelemetryService {
               this.ctx.state.lastAttackLockoutExpires = Date.now() + 2400;
             }
 
+            const qIdAb = this.ctx.template.questId ? String(this.ctx.template.questId) : null;
+            this.bossIntel.observeTurnResponse(json, 'ability', qIdAb);
+            StatusCatalogService.observeBattlePayload(json, this.ctx.template.name);
+            CombatResolutionService.applyServerPayloadOutcome(this.ctx, json, 'ability_result.json');
+
             if (this.callbacks.isSoloQuest()) {
               if (json.status?.turn !== undefined) this.ctx.state.currentTurn = Number(json.status.turn);
               return;
@@ -234,6 +269,10 @@ export class UniversalTelemetryService {
           this.ctx.state.networkSequenceId = (this.ctx.state.networkSequenceId || 0) + 1;
           const json = await res.json().catch(() => null);
           if (json) {
+            const qIdSum = this.ctx.template.questId ? String(this.ctx.template.questId) : null;
+            this.bossIntel.observeTurnResponse(json, 'summon', qIdSum);
+            StatusCatalogService.observeBattlePayload(json, this.ctx.template.name);
+            CombatResolutionService.applyServerPayloadOutcome(this.ctx, json, 'summon_result.json');
             if (this.callbacks.isSoloQuest()) {
               if (json.status?.turn !== undefined) this.ctx.state.currentTurn = Number(json.status.turn);
               return;
@@ -322,6 +361,7 @@ export class UniversalTelemetryService {
     }
   }
 
+  // Bagian ini mengatur deteksi payload rare drop (Gold Bar, Eternity Sand, Blue Chest) dan broadcast alert.
   /**
    * Authoritative Gold Bar detection scoped strictly to reward structures (reward_list / rewards / result HTML).
    * Prevents false positives from Rupies (gold), EXP, damage, honors, or solo quests.
@@ -527,6 +567,7 @@ export class UniversalTelemetryService {
     }
   }
 
+  // Bagian ini mengatur inisialisasi direktori log dan penulisan ringkasan run ke markdown.
   public ensureLogDirExists(logPath: string): void {
     const dir = path.dirname(path.resolve(process.cwd(), logPath));
     if (this.verifiedLogDirs.has(dir)) return;
