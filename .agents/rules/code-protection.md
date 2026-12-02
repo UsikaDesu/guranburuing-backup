@@ -47,4 +47,5 @@ Dokumen ini menjadi referensi detail pendamping `AGENTS.md` untuk menjaga stabil
 
 ### Sesudah Mengedit
 - Jalankan `bunx tsc --noEmit`, `bun test tests/unit`, dan `bun run audit:secrets`.
-- Pastikan `git status --short` hanya memuat file yang memang menjadi cakupan tugas saat ini.
+- Pastikan `git status --short` hanya memuat file yang memang menjadi cakupan tugas saat ini, tanpa kebocoran nama akun pribadi (cek panduan di `.agents/skills/gbf-privacy-hygiene/SKILL.md`).
+- Untuk perubahan pada logika battle/navigasi atau sinkronisasi dari repo upstream, ikuti daftar periksa di `.agents/skills/gbf-combat-logic-audit/SKILL.md` dan `.agents/skills/gbf-upstream-sync/SKILL.md`.

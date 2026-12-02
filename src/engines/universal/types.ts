@@ -6,11 +6,20 @@ import { SentinelWatchdog } from '../../sentinel-watchdog.js';
 import {
   WorkflowTemplate,
   WorkflowRunResult,
+  WorkflowTelemetryMode,
   StepExecutionReceipt,
   RunExecutionAuditReport
 } from '../../types/workflow.types.js';
 import { AlertRelay } from '../../alert-relay.js';
 import { DropLogger } from '../drop-logger.js';
+
+export type BattleOutcomeStatus =
+  | 'WIN'
+  | 'LOSE'
+  | 'WIPED_CHEERED'
+  | 'WIPED'
+  | 'PENDING'
+  | 'UNKNOWN';
 
 export interface UniversalWorkflowState {
   stopRequested: boolean;
@@ -32,6 +41,8 @@ export interface UniversalWorkflowState {
   currentBattleHadGoldBar: boolean;
   currentBattleHadEternitySand?: boolean;
   currentBattleHadBlueChest: boolean;
+  currentBattleOutcome?: BattleOutcomeStatus;
+  currentBattleProvenanceCrystals?: number;
   totalCompletedRuns: number;
   dailyCatalogCache: any[] | null;
   totalJoinedAndClearedBattles: number;
@@ -52,6 +63,10 @@ export interface UniversalWorkflowState {
   totalPerfectRuns?: number;
   totalStepRetries?: number;
   totalFailedSteps?: number;
+  telemetryMode?: WorkflowTelemetryMode;
+  telemetryExplicit?: boolean;
+  consecutiveCleanRuns?: number;
+  pipelineHash?: string;
   tripleZeroCallsThisBattle?: number;
   utopiaFieldCastTurn?: number | null;
   raidStickerSentThisBattle?: boolean;
@@ -106,4 +121,14 @@ export interface QuestStartRecoveryResult {
   reason: string;
   isFatal: boolean;
   capturePath?: string;
+}
+
+export function isQuietTelemetryContext(ctx?: UniversalContext | null): boolean {
+  const mode = ctx?.state?.telemetryMode || ctx?.template?.telemetryMode || 'verbose';
+  return mode === 'summary' || mode === 'off';
+}
+
+export function isOffTelemetryContext(ctx?: UniversalContext | null): boolean {
+  const mode = ctx?.state?.telemetryMode || ctx?.template?.telemetryMode || 'verbose';
+  return mode === 'off';
 }

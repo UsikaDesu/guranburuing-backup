@@ -1,11 +1,12 @@
 // src/engines/universal/quest-navigation.service.ts
 // Peta file:
-// - selectSupporterAndStartQuest: alur utama memilih supporter dan memulai quest solo/event/replicard
-// - joinAssistRaidAndStartQuest: pencarian dan join multi-raid backup dari #quest/assist
+// - parseSupporterPriority, chooseBestSupporter, decodeDeckPriority, verifyActiveDeckSlide: seleksi supporter & verifikasi deck
+// - selectSupporterAndStartQuest: alur utama memilih supporter dan memulai quest solo/event/replicard + AP recovery
+// - joinAssistRaidAndStartQuest: pencarian dan join multi-raid backup dari #quest/assist (termasuk filter host kabur & timer)
 // - waitForSupporterOrModal: menunggu layar supporter sekaligus mendeteksi popup penuh, limit 3 raid, atau pending
-// - selectSupporterCard & confirmPartyAndStartRaid: memilih kartu supporter prioritas dan konfirmasi party/EP
+// - selectSupporterCard & confirmPartyAndStartRaid: memilih kartu supporter prioritas, verifikasi deck, dan konfirmasi party/EP
 import { Page } from 'puppeteer-core';
-import { UniversalContext } from './types.js';
+import { UniversalContext, isQuietTelemetryContext } from './types.js';
 import { MilestoneSweeperService } from './milestone-sweeper.service.js';
 import { CombatResolutionService } from './combat-resolution.service.js';
 import { ScreenDiagnosticService, tryReplenishHalfElixirOnPage } from './screen-diagnostic.service.js';
@@ -25,8 +26,329 @@ export interface QuestNavigationDependencies {
   finderSlotConfigurator?: FinderSlotConfiguratorService;
 }
 
+export interface SupporterCardInfo {
+  index: number;
+  text: string;
+  level: number;
+}
+
+export interface ParsedSupporterPriority {
+  raw: string;
+  nameKey: string;
+  minLevel: number;
+  attr?: string;
+  terms: string[];
+}
+
+export interface SupporterPickResult {
+  attr: string;
+  index: number;
+  label: string;
+  level: number;
+  matchedPriority?: string;
+  isFallback: boolean;
+}
+
+const ELEMENT_TO_SUPPORTER_ATTR: Record<string, string> = {
+  misc: '0',
+  free: '0',
+  fire: '1',
+  water: '2',
+  earth: '3',
+  wind: '4',
+  light: '5',
+  dark: '6'
+};
+
+const SUPPORTER_SUMMON_ATTR_MAP: Record<string, string> = {
+  kaguya: '0',
+  huanglong: '0',
+  qilin: '0',
+  nobiyo: '0',
+  agni: '1',
+  colossus: '1',
+  shiva: '1',
+  varuna: '2',
+  leviathan: '2',
+  titan: '3',
+  yggdrasil: '3',
+  zephyrus: '4',
+  tiamat: '4',
+  zeus: '5',
+  luminiera: '5',
+  lucifer: '5',
+  'grand order': '5',
+  hades: '6',
+  celeste: '6',
+  bahamut: '6',
+  beelzebub: '6',
+  versusia: '1'
+};
+
+const SUPPORTER_SUMMON_ALIASES: Record<string, string[]> = {
+  zeus: ['zeus', 'ゼウス'],
+  hades: ['hades', 'ハデス'],
+  bahamut: ['bahamut', 'バハムート'],
+  lucifer: ['lucifer', 'ルシフェル'],
+  kaguya: ['kaguya', 'カグヤ'],
+  celeste: ['celeste', 'セレスト'],
+  luminiera: ['luminiera', 'シュヴァリエ'],
+  colossus: ['colossus', 'コロッサス'],
+  leviathan: ['leviathan', 'リヴァイアサン'],
+  tiamat: ['tiamat', 'ティアマト'],
+  yggdrasil: ['yggdrasil', 'ユグドラシル'],
+  agni: ['agni', 'アグニ'],
+  varuna: ['varuna', 'ヴァルナ'],
+  titan: ['titan', 'ティターン'],
+  zephyrus: ['zephyrus', 'ゼピュロス'],
+  huanglong: ['huanglong', '黄龍'],
+  qilin: ['qilin', '黒麒麟'],
+  'grand order': ['grand order', 'グランデ'],
+  beelzebub: ['beelzebub', 'ベルゼバブ'],
+  versusia: ['versusia', 'ヴェルサシア']
+};
+
+/**
+ * Extracts summon level from supporter card text without confusing player Rank with summon level.
+ */
+export function extractSupporterLevel(text: string): number {
+  const src = text || '';
+  const explicitLv = src.match(/(?:lvl?|lv|level)\.?\s*(\d{1,3})/i);
+  if (explicitLv) {
+    return parseInt(explicitLv[1], 10);
+  }
+  const stripped = src
+    .replace(/\brank\s*\d+\b/gi, ' ')
+    .replace(/\+\d+/g, ' ');
+  const fallback = stripped.match(/\b(2[0-5]\d|1\d\d)\b/);
+  return fallback ? parseInt(fallback[1], 10) : 0;
+}
+
+/**
+ * Parses a supporter priority string (e.g. "Lucifer 250", "Lucifer Lv230", "Zephyrus") into summon key, min level, attr tab, and EN/JP aliases.
+ */
+export function parseSupporterPriority(raw: string, defaultAttr?: string): ParsedSupporterPriority {
+  const trimmed = (raw || '').trim();
+  const normalizedDefaultAttr = defaultAttr ? (ELEMENT_TO_SUPPORTER_ATTR[defaultAttr.toLowerCase()] ?? defaultAttr) : undefined;
+  const lvMatch = trimmed.match(/^(.*?)\s+(?:lv\.?|lvl\.?)?(\d{2,3})\+?$/i);
+  const nameRaw = (lvMatch ? lvMatch[1] : trimmed).trim();
+  const nameKey = nameRaw.toLowerCase();
+  const minLevel = lvMatch ? parseInt(lvMatch[2], 10) : 0;
+  const attr = SUPPORTER_SUMMON_ATTR_MAP[nameKey] ?? normalizedDefaultAttr;
+  const terms = SUPPORTER_SUMMON_ALIASES[nameKey] || (nameKey ? [nameKey] : []);
+
+  return {
+    raw: trimmed,
+    nameKey,
+    minLevel,
+    attr,
+    terms
+  };
+}
+
+function compactCardLabel(text: string): string {
+  const clean = (text || '').replace(/\s+/g, ' ').trim();
+  const summonMatch = clean.match(/(?:lvl?|lv|level)\.?\s*\d+\s*([^\d\n]{2,32})/i);
+  if (summonMatch) {
+    return summonMatch[1].trim() || clean.slice(0, 48);
+  }
+  return clean.slice(0, 48);
+}
+
+/**
+ * Deterministically picks the best matching supporter card across element buckets, honoring minimum levels, strictSupporter, and Kaguya-safe fallbacks.
+ */
+export function chooseBestSupporter(
+  priorities: string[],
+  cardsByAttr: Record<string, SupporterCardInfo[]>,
+  options: { defaultAttr?: string; strictSupporter?: boolean } = {}
+): SupporterPickResult | null {
+  const rawDefaultAttr = (options.defaultAttr || '').trim().toLowerCase();
+  const defaultAttr = rawDefaultAttr ? (ELEMENT_TO_SUPPORTER_ATTR[rawDefaultAttr] ?? rawDefaultAttr) : undefined;
+
+  for (const rawPriority of priorities) {
+    const parsed = parseSupporterPriority(rawPriority, defaultAttr);
+    if (parsed.terms.length === 0) continue;
+
+    const targetAttr = parsed.attr ?? '';
+    const buckets: Array<[string, SupporterCardInfo[]]> = targetAttr
+      ? [[targetAttr, cardsByAttr[targetAttr] || []]]
+      : Object.entries(cardsByAttr);
+
+    const matches: Array<{ attr: string; card: SupporterCardInfo }> = [];
+    for (const [attr, cards] of buckets) {
+      for (const card of cards) {
+        const lower = (card.text || '').toLowerCase();
+        if (card.level >= parsed.minLevel && parsed.terms.some(t => lower.includes(t))) {
+          matches.push({ attr, card });
+        }
+      }
+    }
+
+    if (matches.length > 0) {
+      matches.sort((a, b) => b.card.level - a.card.level);
+      const best = matches[0];
+      return {
+        attr: best.attr,
+        index: best.card.index,
+        label: compactCardLabel(best.card.text),
+        level: best.card.level,
+        matchedPriority: parsed.raw,
+        isFallback: false
+      };
+    }
+  }
+
+  if (options.strictSupporter === true) {
+    return null;
+  }
+
+  const fallbackBucket =
+    defaultAttr && (cardsByAttr[defaultAttr]?.length || 0) > 0
+      ? ([defaultAttr, cardsByAttr[defaultAttr]] as [string, SupporterCardInfo[]])
+      : Object.entries(cardsByAttr).find(([, cards]) => cards.length > 0);
+
+  if (!fallbackBucket || fallbackBucket[1].length === 0) {
+    return null;
+  }
+
+  const [fallbackAttr, fallbackCards] = fallbackBucket;
+  const kaguyaAllowed = priorities.some(p => /kaguya|カグヤ/i.test(p));
+  const nonKaguya = fallbackCards.filter(c => !/kaguya|カグヤ/i.test(c.text || ''));
+  const pool = (!kaguyaAllowed && nonKaguya.length > 0) ? nonKaguya : [...fallbackCards];
+  pool.sort((a, b) => b.level - a.level);
+
+  const chosen = pool[0];
+  return {
+    attr: fallbackAttr,
+    index: chosen.index,
+    label: compactCardLabel(chosen.text),
+    level: chosen.level,
+    isFallback: true
+  };
+}
+
+export type DeckSetCode = 'setA' | 'setB' | 'extraA' | 'extraB';
+
+export interface DecodedDeckPriority {
+  priority: number;
+  dataSet: DeckSetCode;
+  groupPriority: number;
+  slotNumber: number;
+  slideIndex: number;
+}
+
+export interface ActiveDeckSlideInfo {
+  setSel: string | null;
+  grpSel: string | null;
+  deckId: string | null;
+  index: number | null;
+  deckName: string;
+  leaderAttribute: string | null;
+  leaderAlt: string | null;
+  summonAlt: string | null;
+  weaponAlt: string | null;
+  npcs: string[];
+}
+
+export interface DeckVerificationResult {
+  ok: boolean;
+  mismatches: string[];
+  summary: string;
+}
+
+/**
+ * Decodes a GBF deck priority integer (11..286) into Set, Group priority (1..28), and slot (1..6 / 0-based slideIndex).
+ */
+export function decodeDeckPriority(priority: number): DecodedDeckPriority | null {
+  if (!Number.isInteger(priority)) return null;
+  const groupPriority = Math.floor(priority / 10);
+  const slotNumber = priority % 10;
+  if (groupPriority < 1 || groupPriority > 28 || slotNumber < 1 || slotNumber > 6) {
+    return null;
+  }
+
+  let dataSet: DeckSetCode;
+  if (groupPriority <= 7) dataSet = 'setA';
+  else if (groupPriority <= 14) dataSet = 'setB';
+  else if (groupPriority <= 21) dataSet = 'extraA';
+  else dataSet = 'extraB';
+
+  return {
+    priority,
+    dataSet,
+    groupPriority,
+    slotNumber,
+    slideIndex: slotNumber - 1
+  };
+}
+
+/**
+ * Verifies the active party slide on #quest/supporter against expected deckPriority, element, and non-empty checks.
+ */
+export function verifyActiveDeckSlide(
+  slide: ActiveDeckSlideInfo | null,
+  expectations: { expectedDeckPriority?: number; expectedElement?: string; requireNonEmpty?: boolean } = {}
+): DeckVerificationResult {
+  if (!slide || !slide.deckId) {
+    return {
+      ok: false,
+      mismatches: ['Active party deck slide not mounted on #quest/supporter'],
+      summary: 'none'
+    };
+  }
+
+  const mismatches: string[] = [];
+  if (expectations.expectedDeckPriority !== undefined) {
+    const decoded = decodeDeckPriority(expectations.expectedDeckPriority);
+    if (!decoded) {
+      mismatches.push(`Invalid expected deckPriority: ${expectations.expectedDeckPriority}`);
+    } else {
+      if (slide.deckId !== String(expectations.expectedDeckPriority)) {
+        mismatches.push(`Deck ID mismatch: expected ${expectations.expectedDeckPriority}, got ${slide.deckId}`);
+      }
+      if (slide.grpSel && slide.grpSel !== String(decoded.groupPriority)) {
+        mismatches.push(`Group mismatch: expected ${decoded.groupPriority}, got ${slide.grpSel}`);
+      }
+      if (slide.setSel && slide.setSel !== decoded.dataSet) {
+        mismatches.push(`Set mismatch: expected ${decoded.dataSet}, got ${slide.setSel}`);
+      }
+    }
+  }
+
+  const elemRaw = (expectations.expectedElement || '').trim().toLowerCase();
+  const expectedAttr = elemRaw ? ELEMENT_TO_SUPPORTER_ATTR[elemRaw] : undefined;
+  if (expectedAttr && ['1', '2', '3', '4', '5', '6'].includes(expectedAttr)) {
+    if (slide.leaderAttribute !== expectedAttr) {
+      mismatches.push(
+        `Element mismatch: expected ${expectations.expectedElement} (attr=${expectedAttr}), got attr=${slide.leaderAttribute ?? 'unknown'}`
+      );
+    }
+  }
+
+  const populatedNpcCount = (slide.npcs || []).filter(id => Boolean(id) && !id.startsWith('3999999999')).length;
+  if (expectations.requireNonEmpty !== false) {
+    if (populatedNpcCount === 0) {
+      mismatches.push('Party has 0 equipped NPC allies');
+    }
+    if (slide.weaponAlt === 'base_empty_weapon_sub') {
+      mismatches.push('Mainhand weapon slot is empty');
+    }
+  }
+
+  const summary = `Deck ${slide.deckId} [${slide.setSel || '?'} | Group ${slide.grpSel || '?'} | "${slide.deckName}" | attr=${slide.leaderAttribute || '?'} | leader=${slide.leaderAlt || '?'} | summon=${slide.summonAlt || '?'} | mh=${slide.weaponAlt || '?'} | npcs=${populatedNpcCount}]`;
+  return {
+    ok: mismatches.length === 0,
+    mismatches,
+    summary
+  };
+}
+
 export class QuestNavigationService {
   private finderSlotConfigurator: FinderSlotConfiguratorService;
+  private lastActivatedDeckPriority?: number;
+  private verifiedDeckScopes = new Set<string>();
+  private lastSelectedAssistSlot?: number;
 
   constructor(
     private ctx: UniversalContext,
@@ -39,7 +361,6 @@ export class QuestNavigationService {
     return this.ctx.page;
   }
 
-  // Bagian ini mengatur seleksi supporter dan alur masuk quest (solo, event, dan Replicard).
   /**
    * Selects supporter and starts quest for standard, Replicard, or assist quests.
    */
@@ -71,8 +392,12 @@ export class QuestNavigationService {
       await this.deps.combatResolution.waitForAndDismissReplicardStagePopups(2500);
     }
 
+    const quiet = isQuietTelemetryContext(this.ctx);
+
     if (initHash.includes('result')) {
-      console.log(`[${this.ctx.accountId}] Lingering result screen detected (${initHash}). Settling rewards and proceeding...`);
+      if (!quiet) {
+        console.log(`[${this.ctx.accountId}] Lingering result screen detected (${initHash}). Settling rewards and proceeding...`);
+      }
       await this.deps.combatResolution.handleConfirmResult();
       const targetHash = targetUrl.includes('#') ? '#' + targetUrl.split('#')[1] : targetUrl;
       await this.page.evaluate((h: string) => { window.location.hash = h; }, targetHash).catch(() => null);
@@ -80,7 +405,9 @@ export class QuestNavigationService {
     }
 
     const isCombatHash = /^#(raid(_multi|_semi)?|battle)\/\d+/.test(initHash) || initHash.includes('replicard/battle');
-    console.log(`[${this.ctx.accountId}] [Nav] initHash="${initHash}", isCombat=${isCombatHash}`);
+    if (!quiet) {
+      console.log(`[${this.ctx.accountId}] [Nav] initHash="${initHash}", isCombat=${isCombatHash}`);
+    }
 
     if (isCombatHash) {
       await this.page.waitForFunction(() => {
@@ -94,7 +421,9 @@ export class QuestNavigationService {
 
       const battleEnded = await this.deps.combatResolution.isBattleEnded();
       if (battleEnded) {
-        console.log(`[${this.ctx.accountId}] Concluded battle detected (${initHash}). Clearing dead combat state and navigating to quest start...`);
+        if (!quiet) {
+          console.log(`[${this.ctx.accountId}] Concluded battle detected (${initHash}). Clearing dead combat state and navigating to quest start...`);
+        }
         await this.deps.combatResolution.handleConfirmResult();
         const targetHash = targetUrl.includes('#') ? '#' + targetUrl.split('#')[1] : targetUrl;
         await this.page.evaluate((h: string) => { window.location.hash = h; }, targetHash).catch(() => null);
@@ -138,19 +467,27 @@ export class QuestNavigationService {
           combatStatus = await readStatus();
         }
 
-        console.log(`[${this.ctx.accountId}] [Nav] combatStatus: turn=${combatStatus.turn}, wave=${combatStatus.wave}, isDead=${combatStatus.isDead}, hasAliveBoss=${combatStatus.hasAliveBoss}`, JSON.stringify((combatStatus as any).debug));
+        if (!quiet) {
+          console.log(`[${this.ctx.accountId}] [Nav] combatStatus: turn=${combatStatus.turn}, wave=${combatStatus.wave}, isDead=${combatStatus.isDead}, hasAliveBoss=${combatStatus.hasAliveBoss}`, JSON.stringify((combatStatus as any).debug));
+        }
 
         if (combatStatus.isDead) {
-          console.log(`[${this.ctx.accountId}] Enemy already defeated in battle (${initHash}). Concluding result...`);
+          if (!quiet) {
+            console.log(`[${this.ctx.accountId}] Enemy already defeated in battle (${initHash}). Concluding result...`);
+          }
           await this.deps.combatResolution.handleConfirmResult();
           const targetHash = targetUrl.includes('#') ? '#' + targetUrl.split('#')[1] : targetUrl;
           await this.page.evaluate((h: string) => { window.location.hash = h; }, targetHash).catch(() => null);
           await logNormalDelay(600, 0.15);
         } else if ((combatStatus.turn === 0 || combatStatus.turn === 1) && combatStatus.wave === 1 && combatStatus.hasAliveBoss) {
-          console.log(`[${this.ctx.accountId}] Fresh active combat detected at Turn ${combatStatus.turn} Wave 1 (${initHash}). Starting combat pipeline directly...`);
+          if (!quiet) {
+            console.log(`[${this.ctx.accountId}] Fresh active combat detected at Turn ${combatStatus.turn} Wave 1 (${initHash}). Starting combat pipeline directly...`);
+          }
           return true;
         } else {
-          console.log(`[${this.ctx.accountId}] Lingering in-progress battle detected (${initHash} | Turn ${combatStatus.turn}). Auto-finishing to clear state for fresh workflow runs...`);
+          if (!quiet) {
+            console.log(`[${this.ctx.accountId}] Lingering in-progress battle detected (${initHash} | Turn ${combatStatus.turn}). Auto-finishing to clear state for fresh workflow runs...`);
+          }
           await this.deps.combatResolution.resolveLingeringState();
         }
       }
@@ -201,7 +538,9 @@ export class QuestNavigationService {
         await logNormalDelay(600, 0.15);
       } else if (!viewStatus.hasSupporterCards && !viewStatus.hasDeckConfirmation && !viewStatus.hasModal && viewStatus.isEventHub) {
         // We are on an event page without the supporter cards mounted: force a page reload to mount the supporter route
-        console.log(`[${this.ctx.accountId}] Event hub view detected while targeting supporter selection. Reloading to mount supporter cards...`);
+        if (!quiet) {
+          console.log(`[${this.ctx.accountId}] Event hub view detected while targeting supporter selection. Reloading to mount supporter cards...`);
+        }
         await this.page.evaluate(() => window.location.reload()).catch(() => null);
         await logNormalDelay(800, 0.15);
       }
@@ -246,7 +585,9 @@ export class QuestNavigationService {
       }).catch(() => false);
 
       if (hasRestartModal) {
-        console.log(`[${this.ctx.accountId}] [Resume] Suspended quest in progress modal detected (.popRestartQuest). Resuming battle...`);
+        if (!quiet) {
+          console.log(`[${this.ctx.accountId}] [Resume] Suspended quest in progress modal detected (.popRestartQuest). Resuming battle...`);
+        }
         await this.deps.combatResolution.waitForBattleToMount(10000);
         const combatStatus = await this.page.evaluate(() => {
           const stage = (window as any).stage;
@@ -261,17 +602,23 @@ export class QuestNavigationService {
         }).catch(() => ({ turn: 1, isDead: false }));
 
         if (combatStatus.isDead || (await this.deps.combatResolution.isBattleEnded())) {
-          console.log(`[${this.ctx.accountId}] [Resume] Resumed battle is already concluded. Settling results...`);
+          if (!quiet) {
+            console.log(`[${this.ctx.accountId}] [Resume] Resumed battle is already concluded. Settling results...`);
+          }
           await this.deps.combatResolution.handleConfirmResult();
           continue;
         }
 
         if (combatStatus.turn === 0 || combatStatus.turn === 1) {
-          console.log(`[${this.ctx.accountId}] [Resume] Resumed battle is at Turn ${combatStatus.turn}. Starting combat pipeline directly.`);
+          if (!quiet) {
+            console.log(`[${this.ctx.accountId}] [Resume] Resumed battle is at Turn ${combatStatus.turn}. Starting combat pipeline directly.`);
+          }
           return true;
         }
 
-        console.log(`[${this.ctx.accountId}] [Resume] Resumed battle is on Turn ${combatStatus.turn}. Resolving lingering battle to start fresh...`);
+        if (!quiet) {
+          console.log(`[${this.ctx.accountId}] [Resume] Resumed battle is on Turn ${combatStatus.turn}. Resolving lingering battle to start fresh...`);
+        }
         await this.deps.combatResolution.resolveLingeringState();
         continue;
       }
@@ -336,23 +683,40 @@ export class QuestNavigationService {
       }
 
       // 1. Deck confirmation / Quest Start OK button (.btn-usual-ok.se-quest-start)
-      const autoOk = await this.page.evaluate(() => {
-        const ok = document.querySelector('.btn-usual-ok.se-quest-start, .se-quest-start, .btn-usual-ok.btn-settle, .pop-deck .btn-usual-ok, .prt-deck .btn-usual-ok') as HTMLElement;
-        if (ok && ok.offsetParent !== null) {
-          const $ = (window as any).$ || (window as any).Zepto;
-          if ($) $(ok).trigger('tap');
-          else ok.click();
-          return true;
-        }
-        return false;
+      const hasDeckStartBtn = await this.page.evaluate(() => {
+        const ok = document.querySelector('.btn-usual-ok.se-quest-start, .se-quest-start, .btn-usual-ok.btn-settle, .pop-deck .btn-usual-ok, .prt-deck .btn-usual-ok') as HTMLElement | null;
+        return Boolean(ok && ok.offsetParent !== null);
       }).catch(() => false);
+
+      let autoOk = false;
+      let deckVerifiedNow = false;
+      if (hasDeckStartBtn) {
+        if (this.requiresDeckVerification()) {
+          const deckOk = await this.ensureTargetDeckSelectedAndVerified();
+          if (!deckOk) return false;
+          deckVerifiedNow = true;
+        }
+        autoOk = await this.page.evaluate(() => {
+          const ok = document.querySelector('.btn-usual-ok.se-quest-start, .se-quest-start, .btn-usual-ok.btn-settle, .pop-deck .btn-usual-ok, .prt-deck .btn-usual-ok') as HTMLElement | null;
+          if (ok && ok.offsetParent !== null) {
+            const $ = (window as any).$ || (window as any).Zepto;
+            if ($) $(ok).trigger('tap');
+            else ok.click();
+            return true;
+          }
+          return false;
+        }).catch(() => false);
+      }
 
       if (autoOk) {
         if (isReplicard && autoReplenishAp && this.deps.handleAapRecoveryModal) {
           await this.deps.handleAapRecoveryModal(true);
         }
         const mounted = await this.deps.combatResolution.waitForBattleToMount(12000);
-        if (mounted) return true;
+        if (mounted) {
+          if (deckVerifiedNow) this.markCurrentDeckVerified();
+          return true;
+        }
         const apAfterOk = await tryReplenishApModal();
         if (apAfterOk === 'DEPLETED') return false;
         if (apAfterOk === 'USED') {
@@ -519,9 +883,25 @@ export class QuestNavigationService {
         ).catch(() => null);
 
         if (okEl) {
-          await humanizedClick(this.page, okEl);
+          let buttonToClick = okEl;
+          let deckVerifiedNow = false;
+          if (this.requiresDeckVerification()) {
+            const deckOk = await this.ensureTargetDeckSelectedAndVerified();
+            if (!deckOk) return false;
+            deckVerifiedNow = true;
+            const refreshedOk = await this.page.waitForSelector(
+              '.pop-deck .btn-usual-ok, .prt-deck .btn-usual-ok, .btn-usual-ok.se-quest-start, .se-quest-start, .btn-usual-ok.btn-settle',
+              { visible: true, timeout: 3000 }
+            ).catch(() => null);
+            if (!refreshedOk) return false;
+            buttonToClick = refreshedOk;
+          }
+          await humanizedClick(this.page, buttonToClick);
           const mounted = await this.deps.combatResolution.waitForBattleToMount(12000);
-          if (mounted) return true;
+          if (mounted) {
+            if (deckVerifiedNow) this.markCurrentDeckVerified();
+            return true;
+          }
           const apAfterSelect = await tryReplenishApModal();
           if (apAfterSelect === 'DEPLETED') return false;
           if (apAfterSelect === 'USED') {
@@ -545,7 +925,6 @@ export class QuestNavigationService {
     return false;
   }
 
-  // Bagian ini mengatur pencarian raid backup dan join otomatis dari daftar #quest/assist.
   /**
    * Finds, joins, and starts a Backup Request raid from #quest/assist with multi-slot rotation.
    */
@@ -620,6 +999,50 @@ export class QuestNavigationService {
       }
     }
 
+    // Activate dedicated Party Set Extra / deck priority if specified on the template
+    const desiredDeck = this.ctx.template.deckPriority;
+    if (desiredDeck !== undefined && this.lastActivatedDeckPriority !== desiredDeck) {
+      const deckActivated = await this.page.evaluate(async (deckNum: number) => {
+        const $ = (window as any).$;
+        const g = (window as any).Game;
+        const baseUri = g?.baseUri || 'https://game.granbluefantasy.jp/';
+        if ($) {
+          return await new Promise<boolean>(resolve => {
+            $.ajax({
+              type: 'POST',
+              url: `${baseUri}party/update_last_used_deck?_=${Date.now()}`,
+              dataType: 'json',
+              contentType: 'application/json',
+              processData: false,
+              data: JSON.stringify({ special_token: null, deck_num: deckNum }),
+              success: (data: any) => resolve(data?.result !== false && data?.success !== false),
+              error: () => resolve(false)
+            });
+          });
+        }
+        const headers: Record<string, string> = {
+          Accept: 'application/json, text/javascript, */*; q=0.01',
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest'
+        };
+        if (g?.version) headers['X-Version'] = String(g.version);
+        const r = await fetch(`${baseUri}party/update_last_used_deck?_=${Date.now()}`, {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: JSON.stringify({ special_token: null, deck_num: deckNum })
+        });
+        return r.ok;
+      }, desiredDeck).catch(() => false);
+
+      if (deckActivated) {
+        this.lastActivatedDeckPriority = desiredDeck;
+        console.log(`[Workflow] 🛡️ Activated Deck Priority ${desiredDeck} via /party/update_last_used_deck.`);
+      } else {
+        console.warn(`[Workflow] ⚠️ Failed to activate Deck Priority ${desiredDeck}; continuing with currently active deck.`);
+      }
+    }
+
     // Scan slots for eligible candidate
     const t0 = Date.now();
     const maxSearchMs = 45000;
@@ -633,17 +1056,61 @@ export class QuestNavigationService {
       // 1. Activate the slot button (.btn-search-switch.slot${currentSlot})
       const slotBtn = await this.page.waitForSelector(`.btn-search-switch.slot${currentSlot}, [data-slot="${currentSlot}"].btn-search-switch`, { visible: true, timeout: 2500 }).catch(() => null);
       if (slotBtn) {
-        const isSlotActive = await this.page.evaluate((el: any) => el.classList.contains('active'), slotBtn).catch(() => false);
+        let isSlotActive = await this.page.evaluate((el: any) => el.classList.contains('active'), slotBtn).catch(() => false);
         if (!isSlotActive) {
-          console.log(`[Workflow] Switching to Slot ${currentSlot}...`);
-          await humanizedClick(this.page, slotBtn);
-          await logNormalDelay(600, 0.15);
+          // Wait for Finder post-navigation/post-refresh .disable cooldown (~800ms) to clear before tapping
           await this.page.waitForFunction((s: number) => {
             const btn = document.querySelector(`.btn-search-switch.slot${s}, [data-slot="${s}"].btn-search-switch`);
+            if (!btn) return false;
+            if (btn.classList.contains('active')) return true;
             const ajaxIdle = (window as any).$ ? (window as any).$.active === 0 : true;
-            return btn?.classList.contains('active') && ajaxIdle;
-          }, { timeout: 3500 }, currentSlot).catch(() => null);
-          await logNormalDelay(300, 0.1);
+            return !btn.classList.contains('disable') && !btn.classList.contains('disabled') && ajaxIdle;
+          }, { timeout: 3000 }, currentSlot).catch(() => null);
+
+          isSlotActive = await this.page.evaluate((el: any) => el.classList.contains('active'), slotBtn).catch(() => false);
+          if (!isSlotActive) {
+            console.log(`[Workflow] Switching to Slot ${currentSlot}...`);
+            await humanizedClick(this.page, slotBtn);
+            await logNormalDelay(450, 0.15);
+            await this.page.waitForFunction((s: number) => {
+              const btn = document.querySelector(`.btn-search-switch.slot${s}, [data-slot="${s}"].btn-search-switch`);
+              const ajaxIdle = (window as any).$ ? (window as any).$.active === 0 : true;
+              return btn?.classList.contains('active') && ajaxIdle;
+            }, { timeout: 2200 }, currentSlot).catch(() => null);
+
+            isSlotActive = await this.page.evaluate((el: any) => el.classList.contains('active'), slotBtn).catch(() => false);
+            if (!isSlotActive) {
+              await this.page.waitForFunction((s: number) => {
+                const btn = document.querySelector(`.btn-search-switch.slot${s}, [data-slot="${s}"].btn-search-switch`);
+                if (!btn) return false;
+                const ajaxIdle = (window as any).$ ? (window as any).$.active === 0 : true;
+                return (btn.classList.contains('active') || (!btn.classList.contains('disable') && !btn.classList.contains('disabled'))) && ajaxIdle;
+              }, { timeout: 1500 }, currentSlot).catch(() => null);
+
+              await this.page.evaluate((s: number) => {
+                const btn = document.querySelector(`.btn-search-switch.slot${s}, [data-slot="${s}"].btn-search-switch`) as HTMLElement | null;
+                if (btn && !btn.classList.contains('active')) {
+                  const $ = (window as any).$ || (window as any).Zepto;
+                  if ($) $(btn).trigger('tap');
+                  else btn.click();
+                }
+              }, currentSlot).catch(() => null);
+
+              await this.page.waitForFunction((s: number) => {
+                const btn = document.querySelector(`.btn-search-switch.slot${s}, [data-slot="${s}"].btn-search-switch`);
+                const ajaxIdle = (window as any).$ ? (window as any).$.active === 0 : true;
+                return btn?.classList.contains('active') && ajaxIdle;
+              }, { timeout: 2200 }, currentSlot).catch(() => null);
+
+              isSlotActive = await this.page.evaluate((el: any) => el.classList.contains('active'), slotBtn).catch(() => false);
+            }
+          }
+
+          if (!isSlotActive) {
+            await new Promise(r => setTimeout(r, 350));
+            continue;
+          }
+          await logNormalDelay(250, 0.1);
         }
       }
 
@@ -693,6 +1160,20 @@ export class QuestNavigationService {
           const players = match ? parseInt(match[1], 10) : 0;
           const maxPlayers = match ? parseInt(match[2], 10) : 30;
 
+          const jobImg = el.querySelector('.img-job-icon') as HTMLImageElement | null;
+          const jobAlt = (jobImg?.getAttribute('alt') || '').trim();
+          const jobSrc = (jobImg?.src || '').trim();
+          const hostAbandoned = jobAlt === '0' || (jobSrc !== '' && /\/job\/0(?:\.png)?(?:[?#]|$)/i.test(jobSrc));
+          const ownerJobId = jobAlt || (jobSrc.match(/\/job\/(\d+)/i)?.[1] ?? '');
+          const hostName = ((el.querySelector('.txt-request-name') as HTMLElement | null)?.innerText || '').trim();
+
+          const remText = ((el.querySelector('.prt-remaining-time') as HTMLElement | null)?.innerText || '').trim();
+          const hmsMatch = remText.match(/(\d+):(\d{2}):(\d{2})/);
+          const msMatch = !hmsMatch ? remText.match(/(\d+):(\d{2})/) : null;
+          const remainingTimeSec = hmsMatch
+            ? Number(hmsMatch[1]) * 3600 + Number(hmsMatch[2]) * 60 + Number(hmsMatch[3])
+            : (msMatch ? Number(msMatch[1]) * 60 + Number(msMatch[2]) : undefined);
+
           const raidId = el.getAttribute('data-raid-id') || el.dataset?.raidId || '';
           const rect = el.getBoundingClientRect();
 
@@ -702,11 +1183,25 @@ export class QuestNavigationService {
             hpPct,
             players,
             maxPlayers,
+            ownerJobId,
+            hostAbandoned,
+            hostName,
+            remainingTimeSec,
             x: rect.left + rect.width / 2,
             y: rect.top + rect.height / 2
           };
         }).filter(Boolean) as any[];
       }, cardFilterSpec).catch(() => []);
+
+      const skipHostAbandoned = this.ctx.template.skipHostAbandoned !== false;
+      if (skipHostAbandoned) {
+        const abandoned = rawCandidates.filter(c => c.hostAbandoned);
+        if (abandoned.length > 0) {
+          console.log(
+            `[Workflow] 🚫 Skipped ${abandoned.length} host-abandoned raid(s) in Slot ${currentSlot} (owner_job_id=0: ${abandoned.map(a => a.raidId || a.hostName || 'unknown').join(', ')})`
+          );
+        }
+      }
 
       // Prune dead raid IDs older than 2 minutes
       const now = Date.now();
@@ -735,7 +1230,9 @@ export class QuestNavigationService {
         maxPlayers: this.ctx.template.maxPlayers ?? (isFarm ? 29 : (isOtk ? 29 : RaidEvaluator.DEFAULT_MAX_PLAYERS)),
         deadRaidIds: this.ctx.state.deadRaidIds,
         useCache: true,
-        adaptive: enableAdaptive
+        adaptive: enableAdaptive,
+        skipHostAbandoned,
+        minRemainingSec: this.ctx.template.minRemainingSec
       };
 
       const selection = RaidEvaluator.selectBestCandidate(enrichedCandidates, evalOptions);
@@ -756,6 +1253,7 @@ export class QuestNavigationService {
           : '';
         console.log(`[Workflow] Selected Slot ${currentSlot} raid (ID: ${candidate.raidId || 'pending'}, Score: ${candidate.score} pt [Grade ${candidate.grade}], HP: ${candidate.hpPct}%, Players: ${candidate.players}/${candidate.maxPlayers || 30}${velocityTag})${adaptiveTag}. Joining...`);
 
+        this.lastSelectedAssistSlot = currentSlot;
         const cardElements = await this.page.$$('#prt-search-list .btn-multi-raid.lis-raid.search, #prt-search-list .btn-multi-raid, .lis-raid.search');
         const targetCard = cardElements[candidate.index];
         if (targetCard) {
@@ -825,9 +1323,16 @@ export class QuestNavigationService {
           console.log(`[Workflow] Slot ${currentSlot}: ${rawCandidates.length} raid(s) scanned, none meet viability score (Top: ${top.score || 0} pt [Grade ${top.grade || 'F'}, HP ${top.hpPct}%, ${top.players}/${top.maxPlayers} players] - ${top.reason}). Skipping...`);
         }
 
-        // If all slots checked in this pass, click search refresh if available (aligned with GBF's 500ms refresh cooldown)
+        // If all slots checked in this pass, click search refresh if available (aligned with GBF's ~800ms refresh cooldown)
         if (slotCycleIndex % slotList.length === 0) {
-          const refreshBtn = await this.page.$('.btn-search-refresh, .btn-post-key, .btn-refresh-list');
+          await this.page.waitForFunction(() => {
+            const btn = document.querySelector('.btn-search-refresh, .btn-post-key, .btn-refresh-list');
+            return !btn || (!btn.classList.contains('disable') && !btn.classList.contains('disabled'));
+          }, { timeout: 1200 }).catch(() => null);
+
+          const refreshBtn = await this.page.$(
+            '.btn-search-refresh:not(.disable):not(.disabled), .btn-post-key:not(.disable), .btn-refresh-list:not(.disable)'
+          );
           if (refreshBtn) {
             await humanizedClick(this.page, refreshBtn);
             await logNormalDelay(650, 0.12);
@@ -887,19 +1392,43 @@ export class QuestNavigationService {
             await logNormalDelay(600, 0.1);
           }
 
-          const hasCards = await this.page.evaluate((spec: RaidCardFilterSpec) => {
-            const cards = document.querySelectorAll('#prt-search-list .btn-multi-raid.lis-raid.search, #prt-search-list .btn-multi-raid, .lis-raid.search');
-            return Array.from(cards).some(c => {
-              const el = c as HTMLElement;
-              if (el.offsetParent === null) return false;
-              const imgEl = el.querySelector('img') as HTMLImageElement;
-              const imgSrc = (imgEl?.src || '').trim();
-              if (spec && spec.targetQuestId && imgSrc) {
-                return imgSrc.includes(spec.targetQuestId);
-              }
-              return true;
-            });
-          }, cardFilterSpec).catch(() => false);
+          const hasCards = await this.page.evaluate(
+            (spec: RaidCardFilterSpec, skipAbandoned: boolean, minRemSec: number) => {
+              const cards = document.querySelectorAll('#prt-search-list .btn-multi-raid.lis-raid.search, #prt-search-list .btn-multi-raid, .lis-raid.search');
+              return Array.from(cards).some(c => {
+                const el = c as HTMLElement;
+                if (el.offsetParent === null) return false;
+
+                const jobImg = el.querySelector('.img-job-icon') as HTMLImageElement | null;
+                const jobAlt = (jobImg?.getAttribute('alt') || '').trim();
+                const jobSrc = (jobImg?.src || '').trim();
+                const hostAbandoned = jobAlt === '0' || (jobSrc !== '' && /\/job\/0(?:\.png)?(?:[?#]|$)/i.test(jobSrc));
+                if (skipAbandoned && hostAbandoned) return false;
+
+                if (minRemSec > 0) {
+                  const remText = ((el.querySelector('.prt-remaining-time') as HTMLElement | null)?.innerText || '').trim();
+                  const hms = remText.match(/(\d+):(\d{2}):(\d{2})/);
+                  const ms = !hms ? remText.match(/(\d+):(\d{2})/) : null;
+                  const remSec = hms
+                    ? Number(hms[1]) * 3600 + Number(hms[2]) * 60 + Number(hms[3])
+                    : (ms ? Number(ms[1]) * 60 + Number(ms[2]) : undefined);
+                  if (remSec !== undefined && remSec < minRemSec) return false;
+                }
+
+                const dataQuestId = (el.getAttribute('data-quest-id') || '').trim();
+                const imgEl = el.querySelector('img') as HTMLImageElement;
+                const imgSrc = (imgEl?.src || '').trim();
+                if (spec && spec.targetQuestId) {
+                  if (dataQuestId) return dataQuestId === spec.targetQuestId;
+                  if (imgSrc) return imgSrc.includes(spec.targetQuestId);
+                }
+                return true;
+              });
+            },
+            cardFilterSpec,
+            this.ctx.template.skipHostAbandoned !== false,
+            this.ctx.template.minRemainingSec ?? 0
+          ).catch(() => false);
 
           if (hasCards) {
             console.log('[Patience Standby] 🌟 Fresh raids detected! Ending standby early and entering search...');
@@ -937,7 +1466,6 @@ export class QuestNavigationService {
     return await this.confirmPartyAndStartRaid(autoReplenishEp, logPath, currentRuns);
   }
 
-  // Bagian ini mengatur pemantauan layar supporter serta deteksi modal penuh, limit 3 raid, atau pending.
   /**
    * Waits for supporter screen to mount or detects blocking modal.
    */
@@ -1072,61 +1600,360 @@ export class QuestNavigationService {
     return 'TIMEOUT';
   }
 
-  // Bagian ini mengatur pemindaian kartu supporter prioritas, konfirmasi party, dan pengisian AP/EP.
   /**
-   * Scans and selects supporter summon card on #quest/supporter_raid by priority.
+   * Scans and selects supporter summon card on #quest/supporter_raid by priority,
+   * supporting cross-element tabs (e.g. Lucifer Lv250 on Light tab 5 for Wind decks),
+   * level thresholds ("Lucifer 250"), and strict mode (no fallback picks).
    */
   public async selectSupporterCard(priorities: string[]): Promise<boolean> {
     const elementName = (this.ctx.template.element || '').trim().toLowerCase();
-    const cardSelected = await this.page.evaluate((priors: string[], elem: string) => {
-      const elemMap: Record<string, string> = {
-        fire: '1',
-        water: '2',
-        earth: '3',
-        wind: '4',
-        light: '5',
-        dark: '6'
+    const defaultAttr = ELEMENT_TO_SUPPORTER_ATTR[elementName];
+    const strictSupporter = this.ctx.template.strictSupporter === true;
+
+    const attrsSet = new Set<string>();
+    for (const p of priorities) {
+      const parsed = parseSupporterPriority(p, defaultAttr);
+      if (parsed.attr) attrsSet.add(parsed.attr);
+    }
+    if (defaultAttr) attrsSet.add(defaultAttr);
+    const attrsToScan = Array.from(attrsSet);
+
+    const cardsByAttr = await this.page.evaluate((attrs: string[]) => {
+      const extractLv = (text: string): number => {
+        const src = text || '';
+        const explicitLv = src.match(/(?:lvl?|lv|level)\.?\s*(\d{1,3})/i);
+        if (explicitLv) return parseInt(explicitLv[1], 10);
+        const stripped = src.replace(/\brank\s*\d+\b/gi, ' ').replace(/\+\d+/g, ' ');
+        const fallback = stripped.match(/\b(2[0-5]\d|1\d\d)\b/);
+        return fallback ? parseInt(fallback[1], 10) : 0;
       };
-      const attrType = elemMap[elem];
-      if (attrType) {
-        const attrTab = document.querySelector(`.btn-type[data-type="${attrType}"], .icon-supporter-type-${attrType}`) as HTMLElement;
-        if (attrTab && !attrTab.classList.contains('selected')) {
+
+      const switchToAttr = (attr?: string) => {
+        if (!attr || attr === 'current') return;
+        const typeCls = attr === '0' ? '7' : attr;
+        const tab = document.querySelector(
+          `.btn-type[data-type="${attr}"], .btn-attribute[data-attribute="${attr}"], .icon-supporter-type-${typeCls}`
+        ) as HTMLElement | null;
+        if (tab && !tab.classList.contains('selected') && !tab.classList.contains('active')) {
           const $ = (window as any).$ || (window as any).Zepto;
-          if ($) $(attrTab).trigger('tap');
-          attrTab.click();
+          if ($) $(tab).trigger('tap');
+          tab.click();
+        }
+      };
+
+      const getVisibleCards = (): HTMLElement[] => {
+        const selectedCards = Array.from(
+          document.querySelectorAll('.prt-supporter-attribute.selected .lis-supporter')
+        ) as HTMLElement[];
+        const cards = selectedCards.length > 0
+          ? selectedCards
+          : (Array.from(
+              document.querySelectorAll('.prt-supporter-attribute .lis-supporter, .btn-supporter, .lis-supporter, .prt-supporter-detail')
+            ) as HTMLElement[]);
+        return cards.filter(c => c.offsetParent !== null && c.getBoundingClientRect().height > 0);
+      };
+
+      const mapVisible = () =>
+        getVisibleCards().map((el, index) => {
+          const text = el.innerText || el.textContent || '';
+          return { index, text, level: extractLv(text) };
+        });
+
+      const out: Record<string, Array<{ index: number; text: string; level: number }>> = {};
+      if (attrs.length === 0) {
+        out.current = mapVisible();
+        return out;
+      }
+
+      for (const attr of attrs) {
+        switchToAttr(attr);
+        out[attr] = mapVisible();
+      }
+      return out;
+    }, attrsToScan).catch(() => ({} as Record<string, SupporterCardInfo[]>));
+
+    const effectiveDefaultAttr = defaultAttr ?? (cardsByAttr.current ? 'current' : undefined);
+    const pick = chooseBestSupporter(priorities, cardsByAttr, {
+      defaultAttr: effectiveDefaultAttr,
+      strictSupporter
+    });
+
+    if (!pick) {
+      console.warn(
+        `[Supporter] ${strictSupporter ? `Strict mode: none of [${priorities.join(', ')}] matched available supporters; refusing fallback pick.` : 'No supporter cards available.'}`
+      );
+      return false;
+    }
+
+    const cardClicked = await this.page.evaluate((targetAttr: string, cardIdx: number) => {
+      if (targetAttr && targetAttr !== 'current') {
+        const typeCls = targetAttr === '0' ? '7' : targetAttr;
+        const tab = document.querySelector(
+          `.btn-type[data-type="${targetAttr}"], .btn-attribute[data-attribute="${targetAttr}"], .icon-supporter-type-${typeCls}`
+        ) as HTMLElement | null;
+        if (tab && !tab.classList.contains('selected') && !tab.classList.contains('active')) {
+          const $ = (window as any).$ || (window as any).Zepto;
+          if ($) $(tab).trigger('tap');
+          tab.click();
         }
       }
 
-      const cards = Array.from(document.querySelectorAll(
-        '.btn-supporter, .lis-supporter, .prt-supporter-attribute .lis-supporter, .prt-supporter-detail'
-      )) as HTMLElement[];
+      const selectedCards = Array.from(
+        document.querySelectorAll('.prt-supporter-attribute.selected .lis-supporter')
+      ) as HTMLElement[];
+      const cards = (selectedCards.length > 0
+        ? selectedCards
+        : (Array.from(
+            document.querySelectorAll('.prt-supporter-attribute .lis-supporter, .btn-supporter, .lis-supporter, .prt-supporter-detail')
+          ) as HTMLElement[])
+      ).filter(c => c.offsetParent !== null && c.getBoundingClientRect().height > 0);
 
-      const visibleCards = cards.filter(c => c.offsetParent !== null && c.getBoundingClientRect().height > 0);
-      if (visibleCards.length === 0) return false;
-
-      // 1. Match priorities
-      for (const p of priors) {
-        const match = visibleCards.find(c => (c.innerText || c.textContent || '').toLowerCase().includes(p.toLowerCase()));
-        if (match) {
-          const $ = (window as any).$ || (window as any).Zepto;
-          if ($) $(match).trigger('tap');
-          match.click();
-          return true;
-        }
-      }
-
-      // 2. Fallback to first available supporter
-      const first = visibleCards[0];
+      const card = cards[cardIdx];
+      if (!card) return false;
       const $ = (window as any).$ || (window as any).Zepto;
-      if ($) $(first).trigger('tap');
-      first.click();
+      if ($) $(card).trigger('tap');
+      card.click();
       return true;
-    }, priorities, elementName).catch(() => false);
+    }, pick.attr, pick.index).catch(() => false);
 
-    if (cardSelected) {
+    if (cardClicked) {
+      console.log(
+        `[Supporter] Selected: Lv${pick.level} ${pick.label} (${pick.isFallback ? 'fallback' : `priority: "${pick.matchedPriority}"`})`
+      );
       await logNormalDelay(400, 0.12);
       return true;
     }
+    return false;
+  }
+
+  private getDeckVerificationScopeKey(): string {
+    const isAssist = Boolean(
+      this.ctx.template.questUrl?.includes('assist') ||
+      this.ctx.template.raidSlot !== undefined ||
+      (this.ctx.template.raidSlots && this.ctx.template.raidSlots.length > 0)
+    );
+    const scope = isAssist
+      ? `slot:${this.lastSelectedAssistSlot ?? this.ctx.template.raidSlot ?? 'assist'}`
+      : `quest:${this.ctx.template.questId ?? this.ctx.template.questUrl ?? 'default'}`;
+    return `${this.ctx.template.deckPriority ?? 'strict'}|${(this.ctx.template.element || '').toLowerCase()}|${scope}`;
+  }
+
+  public markCurrentDeckVerified(): void {
+    this.verifiedDeckScopes.add(this.getDeckVerificationScopeKey());
+  }
+
+  public resetVerifiedDecks(): void {
+    this.verifiedDeckScopes.clear();
+  }
+
+  private requiresDeckVerification(): boolean {
+    if (this.ctx.template.deckPriority === undefined && this.ctx.template.strictDeck !== true) {
+      return false;
+    }
+    return !this.verifiedDeckScopes.has(this.getDeckVerificationScopeKey());
+  }
+
+  /**
+   * Reads the currently active party deck slide on #quest/supporter confirmation DOM.
+   */
+  public async readActiveDeckSlide(): Promise<ActiveDeckSlideInfo | null> {
+    return await this.page.evaluate(() => {
+      const setSel =
+        document.querySelector('#js-deck-group-select .btn-select-set.selected')?.getAttribute('data-set') || null;
+      const grpSel =
+        document.querySelector('.prt-select-group .btn-select-group.selected')?.getAttribute('data-id') || null;
+      const slide = (
+        document.querySelector('.prt-deck-slider .lis-deck.flex-active-slide') ||
+        document.querySelector('.prt-deck-slider .lis-deck')
+      ) as HTMLElement | null;
+      if (!slide) return null;
+
+      const idxRaw = slide.getAttribute('data-index');
+      const idxParsed = idxRaw !== null && idxRaw !== '' ? parseInt(idxRaw, 10) : NaN;
+      const attrCls = slide.querySelector('[class*="ico-attribute-"]')?.className || '';
+      const attrMatch = attrCls.match(/ico-attribute-(\d+)/);
+
+      return {
+        setSel,
+        grpSel,
+        deckId: slide.getAttribute('data-deck-id'),
+        index: Number.isFinite(idxParsed) ? idxParsed : null,
+        deckName: slide.getAttribute('data-deck-name') || '',
+        leaderAttribute: attrMatch ? attrMatch[1] : null,
+        leaderAlt: slide.querySelector('.img-leader')?.getAttribute('alt') || null,
+        summonAlt: slide.querySelector('.img-my-summon')?.getAttribute('alt') || null,
+        weaponAlt: slide.querySelector('.img-my-weapon')?.getAttribute('alt') || null,
+        npcs: Array.from(slide.querySelectorAll('.lis-party img.img-party')).map(
+          img => img.getAttribute('alt') || ''
+        )
+      };
+    }).catch(() => null);
+  }
+
+  private async cancelPartyConfirmationDrawer(): Promise<void> {
+    await this.page.evaluate(() => {
+      const cancelBtn = document.querySelector('.prt-btn-deck .btn-usual-cancel') as HTMLElement | null;
+      if (cancelBtn && cancelBtn.offsetParent !== null) {
+        const $ = (window as any).$ || (window as any).Zepto;
+        if ($) $(cancelBtn).trigger('tap');
+        cancelBtn.click();
+      }
+    }).catch(() => null);
+  }
+
+  /**
+   * Switches Party Confirmation UI to `template.deckPriority` (Set -> Group -> Slide)
+   * and verifies deck ID, element attribute, and non-empty party before allowing Quest Start.
+   */
+  public async ensureTargetDeckSelectedAndVerified(): Promise<boolean> {
+    const desiredDeck = this.ctx.template.deckPriority;
+    const expectedElement = this.ctx.template.element;
+    const strictDeck = this.ctx.template.strictDeck === true || desiredDeck !== undefined;
+    if (!strictDeck) return true;
+
+    await this.page
+      .waitForSelector('.prt-deck-select .lis-deck.flex-active-slide, .prt-deck-select .lis-deck', {
+        visible: true,
+        timeout: 4500
+      })
+      .catch(() => null);
+
+    let slide = await this.readActiveDeckSlide();
+    let switchedDeck = false;
+
+    if (desiredDeck !== undefined) {
+      const decoded = decodeDeckPriority(desiredDeck);
+      if (!decoded) {
+        console.error(`[DeckVerify] ❌ Invalid deckPriority=${desiredDeck} in template; refusing to start.`);
+        await this.cancelPartyConfirmationDrawer();
+        return false;
+      }
+
+      if (slide?.deckId !== String(desiredDeck)) {
+        switchedDeck = true;
+        // 1. Set toggle (setA / setB / extraA / extraB)
+        if (slide?.setSel !== decoded.dataSet) {
+          const setClick = await this.page.evaluate((targetSet: string) => {
+            const btn = document.querySelector(
+              `#js-deck-group-select .btn-select-set[data-set="${targetSet}"], .btn-select-set[data-set="${targetSet}"]`
+            ) as HTMLElement | null;
+            if (!btn) return 'MISSING';
+            if (btn.classList.contains('disabled')) return 'DISABLED';
+            if (!btn.classList.contains('selected')) {
+              const $ = (window as any).$ || (window as any).Zepto;
+              if ($) $(btn).trigger('tap');
+              btn.click();
+            }
+            return 'OK';
+          }, decoded.dataSet).catch(() => 'ERROR');
+
+          if (setClick !== 'OK') {
+            console.error(
+              `[DeckVerify] ❌ Cannot switch Party Set to "${decoded.dataSet}" (${setClick}) for Deck ${desiredDeck}; refusing to start.`
+            );
+            await this.cancelPartyConfirmationDrawer();
+            return false;
+          }
+
+          await this.page
+            .waitForFunction(
+              (grpId: string) => Boolean(document.querySelector(`.prt-select-group .btn-select-group[data-id="${grpId}"]`)),
+              { timeout: 3500 },
+              String(decoded.groupPriority)
+            )
+            .catch(() => null);
+          await new Promise(r => setTimeout(r, 250));
+        }
+
+        // 2. Group select (.btn-select-group[data-id="25"])
+        const groupRes = await this.page.evaluate(
+          (grpId: string, deckIdStr: string) => {
+            const grpBtn = document.querySelector(`.prt-select-group .btn-select-group[data-id="${grpId}"]`) as HTMLElement | null;
+            if (!grpBtn) return 'MISSING';
+            const slideInDom = Boolean(document.querySelector(`.prt-deck-slider .lis-deck[data-deck-id="${deckIdStr}"]`));
+            if (!grpBtn.classList.contains('selected') || !slideInDom) {
+              const $ = (window as any).$ || (window as any).Zepto;
+              if ($) $(grpBtn).trigger('tap');
+              grpBtn.click();
+            }
+            return 'OK';
+          },
+          String(decoded.groupPriority),
+          String(desiredDeck)
+        ).catch(() => 'ERROR');
+
+        if (groupRes !== 'OK') {
+          console.error(
+            `[DeckVerify] ❌ Cannot select Party Group ${decoded.groupPriority} (${groupRes}) for Deck ${desiredDeck}; refusing to start.`
+          );
+          await this.cancelPartyConfirmationDrawer();
+          return false;
+        }
+
+        await this.page
+          .waitForFunction(
+            (deckIdStr: string) => {
+              const slideEl = document.querySelector(`.prt-deck-slider .lis-deck[data-deck-id="${deckIdStr}"]`);
+              const jq = (window as any).$;
+              const idle = !jq || jq.active === 0;
+              return Boolean(slideEl) && idle;
+            },
+            { timeout: 4500 },
+            String(desiredDeck)
+          )
+          .catch(() => null);
+        await new Promise(r => setTimeout(r, 300));
+
+        // 3. Slide select (slot 1..6 via FlexSlider pager dot)
+        const currentSlideAfterGroup = await this.readActiveDeckSlide();
+        if (currentSlideAfterGroup?.deckId !== String(desiredDeck)) {
+          await this.page.evaluate(
+            (deckIdStr: string, fallbackIdx: number) => {
+              const targetEl = document.querySelector(`.prt-deck-slider .lis-deck[data-deck-id="${deckIdStr}"]`) as HTMLElement | null;
+              const rawIdx = targetEl?.getAttribute('data-index');
+              const parsedIdx = rawIdx !== null && rawIdx !== undefined && rawIdx !== '' ? parseInt(rawIdx, 10) : NaN;
+              const idx = Number.isFinite(parsedIdx) ? parsedIdx : fallbackIdx;
+              const dots = Array.from(document.querySelectorAll('.prt-deck-slider .flex-control-nav li a')) as HTMLElement[];
+              const dot = dots[idx];
+              if (dot) {
+                const $ = (window as any).$ || (window as any).Zepto;
+                if ($) $(dot).trigger('tap');
+                dot.click();
+              }
+            },
+            String(desiredDeck),
+            decoded.slideIndex
+          ).catch(() => null);
+
+          await this.page
+            .waitForFunction(
+              (deckIdStr: string) =>
+                Boolean(document.querySelector(`.prt-deck-slider .lis-deck.flex-active-slide[data-deck-id="${deckIdStr}"]`)),
+              { timeout: 2500 },
+              String(desiredDeck)
+            )
+            .catch(() => null);
+          await new Promise(r => setTimeout(r, 250));
+        }
+      }
+    }
+
+    const finalSlide = switchedDeck ? await this.readActiveDeckSlide() : slide;
+    const check = verifyActiveDeckSlide(finalSlide, {
+      expectedDeckPriority: desiredDeck,
+      expectedElement,
+      requireNonEmpty: true
+    });
+
+    if (check.ok) {
+      console.log(`[DeckVerify] ✅ Verified party before start: ${check.summary}`);
+      return true;
+    }
+
+    console.error(
+      `[DeckVerify] ❌ REFUSING TO START: Wrong party detected! ${check.mismatches.join('; ')} | Active: ${check.summary}`
+    );
+    await this.cancelPartyConfirmationDrawer();
     return false;
   }
 
@@ -1139,7 +1966,8 @@ export class QuestNavigationService {
     currentRuns = this.ctx.state.totalCompletedRuns
   ): Promise<boolean> {
     const start = Date.now();
-    while (Date.now() - start < 10000) {
+    const maxWaitMs = this.requiresDeckVerification() ? 15000 : 10000;
+    while (Date.now() - start < maxWaitMs) {
       if (this.ctx.state.stopRequested) return false;
 
       // Check if pending battle popup modal appeared during party confirmation
@@ -1180,22 +2008,43 @@ export class QuestNavigationService {
         continue;
       }
 
-      // 3. Click Quest Start OK button (.btn-usual-ok.se-quest-start)
+      // 3. Click Quest Start OK button (.btn-usual-ok.se-quest-start) after switching & verifying target deck
       const startBtn = await this.page.waitForSelector(
         '.btn-usual-ok.se-quest-start, .se-quest-start, .btn-usual-ok.btn-settle',
         { visible: true, timeout: 1500 }
       ).catch(() => null);
 
       if (startBtn) {
-        await humanizedClick(this.page, startBtn);
-        await startBtn.evaluate((el: any) => {
+        let buttonToClick = startBtn;
+        let deckVerifiedNow = false;
+        if (this.requiresDeckVerification()) {
+          const deckOk = await this.ensureTargetDeckSelectedAndVerified();
+          if (!deckOk) {
+            return false;
+          }
+          deckVerifiedNow = true;
+          const refreshedBtn = await this.page.waitForSelector(
+            '.btn-usual-ok.se-quest-start, .se-quest-start, .btn-usual-ok.btn-settle',
+            { visible: true, timeout: 3000 }
+          ).catch(() => null);
+          if (!refreshedBtn) {
+            return false;
+          }
+          buttonToClick = refreshedBtn;
+        }
+
+        await humanizedClick(this.page, buttonToClick);
+        await buttonToClick.evaluate((el: any) => {
           const $ = (window as any).$ || (window as any).Zepto;
           if ($) $(el).trigger('tap');
           el.click();
         }).catch(() => null);
 
         const mounted = await this.deps.combatResolution.waitForBattleToMount(12000);
-        if (mounted) return true;
+        if (mounted) {
+          if (deckVerifiedNow) this.markCurrentDeckVerified();
+          return true;
+        }
         if (await this.deps.milestoneSweeper.detectAndHandlePendingBattleModal(logPath, currentRuns)) {
           this.ctx.state.lastStartFailureWasMaintenance = true;
           return false;

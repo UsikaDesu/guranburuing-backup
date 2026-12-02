@@ -27,6 +27,24 @@ export class UniversalTelemetryService {
   private responseHandler?: (res: HTTPResponse) => Promise<void>;
   private readonly verifiedLogDirs = new Set<string>();
   private readonly bossIntel = new BossIntelService();
+  private lastObservedEnemyName = '';
+
+  private extractEnemyNameFromPayload(payload: any, resetCache = false): string {
+    if (resetCache) this.lastObservedEnemyName = '';
+    if (!payload || typeof payload !== 'object') return this.lastObservedEnemyName;
+    const statusObj = payload.status && typeof payload.status === 'object' ? payload.status : payload;
+    const rawBosses = statusObj?.boss?.param || payload?.boss?.param || statusObj?.boss || payload?.boss;
+    const bossArr = Array.isArray(rawBosses)
+      ? rawBosses
+      : (rawBosses && typeof rawBosses === 'object' ? Object.values(rawBosses) : []);
+    const primary = bossArr[0] as any;
+    if (!primary) return this.lastObservedEnemyName;
+    const name = typeof primary.name === 'object' && primary.name
+      ? String(primary.name.en || primary.name.ja || '').trim()
+      : String(primary.name || '').trim();
+    if (name) this.lastObservedEnemyName = name;
+    return name || this.lastObservedEnemyName;
+  }
 
   constructor(
     private ctx: UniversalContext,
@@ -142,7 +160,7 @@ export class UniversalTelemetryService {
             else if (json.status?.turn !== undefined) this.ctx.state.currentTurn = Number(json.status.turn);
             const qId = this.ctx.template.questId ? String(this.ctx.template.questId) : null;
             this.bossIntel.beginBattle(json, [], qId);
-            StatusCatalogService.observeBattlePayload(json, this.ctx.template.name);
+            StatusCatalogService.observeBattlePayload(json, this.extractEnemyNameFromPayload(json, true) || undefined);
           }
         }
 
@@ -182,7 +200,7 @@ export class UniversalTelemetryService {
 
             const qIdAtk = this.ctx.template.questId ? String(this.ctx.template.questId) : null;
             this.bossIntel.observeTurnResponse(json, 'attack', qIdAtk);
-            StatusCatalogService.observeBattlePayload(json, this.ctx.template.name);
+            StatusCatalogService.observeBattlePayload(json, this.extractEnemyNameFromPayload(json) || undefined);
             CombatResolutionService.applyServerPayloadOutcome(this.ctx, json, 'normal_attack_result.json');
 
             if (this.callbacks.isSoloQuest()) {
@@ -234,7 +252,7 @@ export class UniversalTelemetryService {
 
             const qIdAb = this.ctx.template.questId ? String(this.ctx.template.questId) : null;
             this.bossIntel.observeTurnResponse(json, 'ability', qIdAb);
-            StatusCatalogService.observeBattlePayload(json, this.ctx.template.name);
+            StatusCatalogService.observeBattlePayload(json, this.extractEnemyNameFromPayload(json) || undefined);
             CombatResolutionService.applyServerPayloadOutcome(this.ctx, json, 'ability_result.json');
 
             if (this.callbacks.isSoloQuest()) {
@@ -271,7 +289,7 @@ export class UniversalTelemetryService {
           if (json) {
             const qIdSum = this.ctx.template.questId ? String(this.ctx.template.questId) : null;
             this.bossIntel.observeTurnResponse(json, 'summon', qIdSum);
-            StatusCatalogService.observeBattlePayload(json, this.ctx.template.name);
+            StatusCatalogService.observeBattlePayload(json, this.extractEnemyNameFromPayload(json) || undefined);
             CombatResolutionService.applyServerPayloadOutcome(this.ctx, json, 'summon_result.json');
             if (this.callbacks.isSoloQuest()) {
               if (json.status?.turn !== undefined) this.ctx.state.currentTurn = Number(json.status.turn);

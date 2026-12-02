@@ -5640,7 +5640,12 @@ export class CombatExecutionService {
 
     const isManual = this.isManualWorkflow();
     const reloadAnimCfg = getAnimationSpeedupSettings();
-    await this.page.evaluate((manual: boolean, targetFps: number, allowSpeedup: boolean, tickMs: number) => {
+    const shouldRestoreCaOn =
+      !step.preserveCaState &&
+      this.ctx.template.chargeAttack !== false &&
+      this.ctx.template.chargeAttack !== 'off' &&
+      this.ctx.template.chargeAttack !== 'hold';
+    await this.page.evaluate((manual: boolean, targetFps: number, allowSpeedup: boolean, tickMs: number, restoreCaOn: boolean) => {
       if (allowSpeedup) {
         const cjs = (window as any).createjs;
         if (cjs?.Ticker) {
@@ -5672,13 +5677,15 @@ export class CombatExecutionService {
           ready.click();
         }
       }
-      const lockBtn = document.querySelector('.btn-lock.lock1') as HTMLElement;
-      if (lockBtn && lockBtn.offsetParent !== null) {
-        const $ = (window as any).$ || (window as any).Zepto;
-        if ($) $(lockBtn).trigger('tap');
-        lockBtn.click();
+      if (restoreCaOn) {
+        const lockBtn = document.querySelector('.btn-lock.lock1') as HTMLElement;
+        if (lockBtn && lockBtn.offsetParent !== null) {
+          const $ = (window as any).$ || (window as any).Zepto;
+          if ($) $(lockBtn).trigger('tap');
+          else lockBtn.click();
+        }
       }
-    }, isManual, reloadAnimCfg.tickerFps, reloadAnimCfg.enabled, Math.round(2000 * reloadAnimCfg.tickScale)).catch(() => null);
+    }, isManual, reloadAnimCfg.tickerFps, reloadAnimCfg.enabled, Math.round(2000 * reloadAnimCfg.tickScale), shouldRestoreCaOn).catch(() => null);
 
     if (!isTurbo) await logNormalDelay(100, 0.1);
 
@@ -5711,6 +5718,9 @@ export class CombatExecutionService {
       this.ctx.state.currentTurn = updatedTurn;
     }
 
+    if (hasSubsequentCombatSteps) {
+      await this.deps.combatResolution.waitForCombatInputReady(isTurbo ? 1200 : 2500);
+    }
     await this.deps.combatResolution.getAndLogEnemyHp('Post-Reload');
     return true;
   }

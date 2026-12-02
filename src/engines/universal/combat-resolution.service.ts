@@ -9,7 +9,7 @@
 // - inspectBattlePayloadOutcome, applyServerPayloadOutcome, extractTurnDamage: parser outcome server & damage
 import { HTTPResponse, Page } from 'puppeteer-core';
 import { humanizedClick, logNormalDelay, sampleGaussian, sampleHumanDelayMs, getSpeedProfile } from '../../human-motor.js';
-import { UniversalContext } from './types.js';
+import { UniversalContext, isQuietTelemetryContext } from './types.js';
 import { config, getAnimationSpeedupSettings } from '../../config.js';
 import { isSoloWorkflowTemplate } from '../../types/workflow.types.js';
 import { LootTrackerService } from '../../services/telemetry/loot-tracker.service.js';
@@ -1159,6 +1159,106 @@ export class CombatResolutionService {
     };
   }
 
+  // Bagian ini menangani tombol Cheer otomatis saat party wipe di multi-raid agar tetap mendapat +100 honors sebelum reload.
+  public async tryCheerIfWiped(): Promise<boolean> {
+    if (this.isSoloQuest()) return false;
+
+    const hash = await this.page.evaluate(() => window.location.hash || '').catch(() => '');
+    if (!/^#raid_(?:multi|semi)\/\d+/.test(hash)) return false;
+
+    const readCheerState = async () =>
+      await this.page
+        .evaluate(() => {
+          const isVisible = (sel: string): boolean => {
+            const el = document.querySelector(sel) as HTMLElement | null;
+            return Boolean(el && el.offsetParent !== null && window.getComputedStyle(el).display !== 'none');
+          };
+          const isTruthyFlag = (v: any): boolean => v === true || v === 1 || v === '1' || v === 'true';
+          const stage = (window as any).stage;
+          const gStatus = stage?.gGameStatus;
+          const pJsn = stage?.pJsnData;
+          if (isTruthyFlag(gStatus?.cheer_compleate) || isTruthyFlag(gStatus?.win)) {
+            return { shouldCheer: false, alreadyCheered: isTruthyFlag(gStatus?.cheer_compleate), hasModalBtn: false, hasTipsBtn: false };
+          }
+          const hasModalBtn = isVisible('.pop-cheer .btn-cheer');
+          const hasTipsBtn = isVisible('.prt-tips[cheer="1"]');
+          const hasRevival = isVisible('.pop-revival') || isVisible('.btn-revival');
+          const shouldCheer = Boolean(isTruthyFlag(pJsn?.cheer_status) || isTruthyFlag(gStatus?.player?.all_dead) || hasModalBtn || hasTipsBtn || hasRevival);
+          return { shouldCheer, alreadyCheered: false, hasModalBtn, hasTipsBtn };
+        })
+        .catch(() => ({ shouldCheer: false, alreadyCheered: false, hasModalBtn: false, hasTipsBtn: false }));
+
+    let cheerState = await readCheerState();
+    if (!cheerState.shouldCheer) return false;
+
+    if (!cheerState.hasModalBtn) {
+      if (cheerState.hasTipsBtn) {
+        await this.page
+          .evaluate(() => {
+            const tips = document.querySelector('.prt-tips[cheer="1"]') as HTMLElement | null;
+            if (tips && tips.offsetParent !== null) {
+              const $ = (window as any).$ || (window as any).Zepto;
+              if ($) $(tips).trigger('tap');
+              else tips.click();
+            }
+          })
+          .catch(() => null);
+      }
+      const waitDeadline = Date.now() + 2000;
+      while (Date.now() < waitDeadline) {
+        await new Promise(r => setTimeout(r, 150));
+        cheerState = await readCheerState();
+        if (cheerState.hasModalBtn || cheerState.alreadyCheered || !cheerState.shouldCheer) break;
+      }
+    }
+
+    if (cheerState.alreadyCheered) {
+      this.ctx.state.currentScore = Math.max(this.ctx.state.currentScore, 100);
+      this.ctx.state.currentBattleOutcome = 'WIPED_CHEERED';
+      return true;
+    }
+    if (!cheerState.hasModalBtn) return false;
+
+    const netPromise =
+      typeof (this.page as any).on === 'function'
+        ? this.waitForNetworkResponse('/cheer', 4000).catch(() => false)
+        : Promise.resolve(false);
+
+    const tappedCheer = await this.page
+      .evaluate(() => {
+        const btn = document.querySelector('.pop-cheer .btn-cheer') as HTMLElement | null;
+        if (!btn || btn.offsetParent === null) return false;
+        const $ = (window as any).$ || (window as any).Zepto;
+        if ($) $(btn).trigger('tap');
+        else btn.click();
+        return true;
+      })
+      .catch(() => false);
+
+    if (!tappedCheer) return false;
+
+    await netPromise;
+    await new Promise(r => setTimeout(r, 250));
+
+    await this.page
+      .evaluate(() => {
+        const okBtn = document.querySelector('.pop-cheer .btn-usual-ok, .pop-usual .btn-usual-ok') as HTMLElement | null;
+        if (okBtn && okBtn.offsetParent !== null) {
+          const $ = (window as any).$ || (window as any).Zepto;
+          if ($) $(okBtn).trigger('tap');
+          else okBtn.click();
+        }
+      })
+      .catch(() => null);
+
+    this.ctx.state.currentScore = Math.max(this.ctx.state.currentScore, 100);
+    this.ctx.state.currentBattleOutcome = 'WIPED_CHEERED';
+    if (!isQuietTelemetryContext(this.ctx)) {
+      console.log('[Combat] Party wiped, clicked Cheer (+100 honors) to secure raid victory loot.');
+    }
+    return true;
+  }
+
   // [Fixed] Bagian ini mengatur pembersihan popup, settlement hasil battle, dan safety-net reload saat UI terkunci.
   // Verifikasi: tests/unit/combat-outcome.test.ts
   public async handleConfirmResult(): Promise<boolean> {
@@ -1168,6 +1268,7 @@ export class CombatResolutionService {
     const initialHash = await this.page.evaluate(() => window.location.hash).catch(() => '');
     const isCombatHash = (h: string) => /^#(raid(_multi|_semi)?|battle)\/\d+/.test(h) || h.includes('replicard/battle');
     const isLingerCombat = isCombatHash(initialHash);
+    const cheeredNow = isLingerCombat && !this.isSoloQuest() ? await this.tryCheerIfWiped() : false;
     if (this.isSoloQuest() && isLingerCombat && !this.ctx.state.serverBattleEnded) {
       // Allow victory status to mount if page just reloaded
       await this.page.waitForFunction(() => {
@@ -1241,7 +1342,7 @@ export class CombatResolutionService {
     }
 
     const latestHash = await this.page.evaluate(() => window.location.hash).catch(() => initialHash);
-    if (isCombatHash(latestHash) && await this.isBattleEnded()) {
+    if (!cheeredNow && isCombatHash(latestHash) && await this.isBattleEnded()) {
       const isTurbo = this.ctx.template?.speedProfile === 'turbo' || getSpeedProfile() === 'turbo';
       const { stillInCombat } = await this.waitForPostKillSettlementBeforeReload();
       if (stillInCombat) {

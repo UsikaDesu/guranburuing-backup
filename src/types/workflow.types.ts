@@ -117,6 +117,7 @@ export interface WorkflowStep {
   tripleZeroBlackWingMinBuffs?: number; // For smart_full_auto: min removable enemy buffs post-skills to cast Black Wing without Omen (default: 4)
   optional?: boolean;       // If true, step failure does not abort the run
   ensureCast?: boolean;     // If true, retries drawer opening and click verification to ensure skill was casted
+  preserveCaState?: boolean; // If true, reload preserves current Charge Attack ON/OFF lock state instead of resetting to ON
   waitForWave?: number;     // In multi-wave quests: wait until this wave (e.g. 2) is loaded and interactive before executing step
   wave?: number;            // Alias for waitForWave
   maxScenes?: number;       // For skip_story_scene: maximum consecutive cutscene parts to skip (default: 10)
@@ -138,6 +139,9 @@ export interface WorkflowTemplate {
   targetEnemy?: string;     // Target enemy or encounter name (e.g. 'Avatar of Avarice', 'Goliath Keeper')
   element?: string;         // Target or player element (e.g. 'Fire', 'Water', 'Earth', 'Wind', 'Light', 'Dark')
   supporterPriority?: string[];
+  strictSupporter?: boolean; // If true, refuse fallback supporter picks when no supporterPriority entry matches
+  deckPriority?: number;    // Optional party deck priority ID (e.g. 251 for Ex B Party 1) auto-activated before joining
+  strictDeck?: boolean;     // If true (or whenever deckPriority is set), strictly verify active party deck ID, element, and non-empty slots on #quest/supporter before clicking Start
   steps: WorkflowStep[];
   humanMotor?: boolean;     // Enable human motor variance (default: true)
   stopOnCaptcha?: boolean;  // Freeze automation & alert on CAPTCHA (default: true)
@@ -168,13 +172,19 @@ export interface WorkflowTemplate {
   minRaidScore?: number;    // Minimum viability score (0-100) to join raid (default: 40)
   evaluatorStrategy?: 'honor' | 'otk_burst' | 'leech' | 'farm'; // Scoring model: 'honor' (high HP, low players), 'otk_burst' / 'leech' (low HP <= 20%, active players >= 3), or 'farm' (adaptive, damage output, most joined raid & lowest HP)
   adaptive?: boolean;       // Enable adaptive raid candidate degradation to join the best active raid rather than idling in standby
+  skipHostAbandoned?: boolean; // Disqualify assist raids whose Quest Host already retreated (owner_job_id=0 / job/0.png). Default: true.
+  minRemainingSec?: number; // Optional minimum remaining raid timer in seconds (parsed from .prt-remaining-time).
   logPath?: string;         // Custom path to drop log (e.g. 'logs/gb-pbhl.md')
   autoRaidSticker?: boolean; // Auto-send sticker at multi-raid start to claim +2 Blue Potions (default: true)
   raidStickerSlot?: number;  // Custom 1-based sticker slot (1..30) in Raid Chat stamp list
   raidStickerId?: string;    // Optional explicit sticker stamp ID override (e.g. '102')
   interRunDelayMs?: number | [number, number]; // Explicit min-max or fixed delay between runs (with Gaussian jitter)
   delayBetweenRunsMs?: number | [number, number]; // Alias for interRunDelayMs
+  telemetryMode?: WorkflowTelemetryMode; // Per-step telemetry verbosity ('verbose' | 'summary' | 'off')
+  telemetryAutoQuietRuns?: number; // Consecutive clean runs on identical step pipeline before auto-promoting to 'summary'
 }
+
+export type WorkflowTelemetryMode = 'verbose' | 'summary' | 'off';
 
 /**
  * Returns true if the workflow template is a Guild War (Unite and Fight) quest or raid.
@@ -199,9 +209,11 @@ export function isGuildWarWorkflowTemplate(tmpl?: WorkflowTemplate | null): bool
     qUrl.includes('teamraid') ||
     qUrl.includes('980651') ||
     qUrl.includes('980681') ||
+    qUrl.includes('980701') ||
     qUrl.includes('947581') ||
     qId === '980651' ||
     qId === '980681' ||
+    qId === '980701' ||
     qId === '947581'
   );
 }

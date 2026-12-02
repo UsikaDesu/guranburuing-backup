@@ -264,6 +264,72 @@ function mergeOwner(cur: StatusOwner, incoming: StatusOwner): StatusOwner {
   return 'both';
 }
 
+const NON_ENEMY_CONTEXT_RX =
+  /^(?:live\s+scan(?:\s*\(|$)|rekaman\s+rotasi(?:\s*\(|$)|gw\s+nm\d+|event[\s_-])|\b(?:smart\s+full\s+auto|full\s+auto|meat\s*farm|otk\s*burst|rekaman\s+rotasi|live\s+scan)\b|\s\+{1,2}$/i;
+
+let blockedContextCache: { loadedAt: number; names: Set<string>; accountNames: string[] } | null = null;
+
+function getBlockedNonEnemyContextNames(): { names: Set<string>; accountNames: string[] } {
+  const now = Date.now();
+  if (blockedContextCache && now - blockedContextCache.loadedAt < 30_000) {
+    return blockedContextCache;
+  }
+  const names = new Set<string>();
+  const accountNames: string[] = [];
+
+  try {
+    const accPath = path.resolve(process.cwd(), 'accounts.config.json');
+    if (fs.existsSync(accPath)) {
+      const parsed = JSON.parse(fs.readFileSync(accPath, 'utf-8'));
+      const accs = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.accounts) ? parsed.accounts : []);
+      for (const acc of accs) {
+        const nm = String(acc?.name || '').trim();
+        const id = String(acc?.id || '').trim();
+        if (nm) {
+          names.add(nm.toLowerCase());
+          accountNames.push(nm.toLowerCase());
+        }
+        if (id) {
+          names.add(id.toLowerCase());
+        }
+      }
+    }
+  } catch {}
+
+  try {
+    const tmplDir = path.resolve(process.cwd(), 'templates');
+    if (fs.existsSync(tmplDir)) {
+      for (const file of fs.readdirSync(tmplDir)) {
+        if (!file.endsWith('.json')) continue;
+        try {
+          const parsed = JSON.parse(fs.readFileSync(path.join(tmplDir, file), 'utf-8'));
+          const nm = String(parsed?.name || '').trim();
+          if (nm) names.add(nm.toLowerCase());
+        } catch {}
+      }
+    }
+  } catch {}
+
+  blockedContextCache = { loadedAt: now, names, accountNames };
+  return blockedContextCache;
+}
+
+/** Sanitizes a status context label so only enemy/boss names are kept (never template or account names). */
+export function sanitizeStatusEnemyContext(raw: unknown, checkLocalConfigs = false): string {
+  const clean = String(raw ?? '').trim();
+  if (!clean) return '';
+  if (NON_ENEMY_CONTEXT_RX.test(clean)) return '';
+  if (checkLocalConfigs) {
+    const lower = clean.toLowerCase();
+    const blocked = getBlockedNonEnemyContextNames();
+    if (blocked.names.has(lower)) return '';
+    for (const accName of blocked.accountNames) {
+      if (accName.length >= 2 && lower.includes(`(${accName})`)) return '';
+    }
+  }
+  return clean;
+}
+
 interface CacheBucket {
   loadedAt: number;
   store: StatusCatalogStore;
@@ -452,10 +518,28 @@ export class StatusCatalogService {
 
     // Seed or sync built-in known statuses without ever touching user or live-observed entries
     let storeChanged = false;
+    const isDefaultStore = filePath === DEFAULT_STATUS_CATALOG_PATH;
     for (const [baseId, entry] of Object.entries(store.entries)) {
       if (entry && entry.source === 'builtin' && (entry.seenCount || 0) === 0 && !BUILTIN_KNOWN_STATUSES[baseId]) {
         delete store.entries[baseId];
         storeChanged = true;
+        continue;
+      }
+      if (entry && Array.isArray(entry.contexts) && entry.contexts.length > 0) {
+        const cleanedContexts = Array.from(
+          new Set(
+            entry.contexts
+              .map(c => sanitizeStatusEnemyContext(c, isDefaultStore))
+              .filter(Boolean)
+          )
+        );
+        if (
+          cleanedContexts.length !== entry.contexts.length ||
+          cleanedContexts.some((c, idx) => c !== entry.contexts[idx])
+        ) {
+          entry.contexts = cleanedContexts;
+          storeChanged = true;
+        }
       }
     }
 
@@ -550,7 +634,8 @@ export class StatusCatalogService {
       if (typeof b.name === 'object' && b.name) return String(b.name.en || b.name.ja || '').trim();
       return String(b.name || '').trim();
     })();
-    const fallbackCtx = String(contextLabel || primaryBossName || '').trim();
+    const isDefaultStore = filePath === DEFAULT_STATUS_CATALOG_PATH;
+    const fallbackCtx = sanitizeStatusEnemyContext(primaryBossName, false) || sanitizeStatusEnemyContext(contextLabel, isDefaultStore);
 
     const recordItem = (
       rawStatus: unknown,
@@ -697,13 +782,12 @@ export class StatusCatalogService {
       }
     }
 
-    // 3. Ability detail buff/debuff metadata from pJsnData.ability
+    // 3. Ability detail buff/debuff metadata from pJsnData.ability (context records enemy/boss only)
     const abilityMap = payload?.ability;
     if (abilityMap && typeof abilityMap === 'object') {
       for (const charEntry of toArray(abilityMap)) {
         for (const abArr of toArray(charEntry?.list)) {
           const ab = Array.isArray(abArr) ? abArr[0] : abArr;
-          const abName = String(ab?.['ability-name'] || '').trim();
           const detail = ab?.ability_detail;
           if (!detail || typeof detail !== 'object') continue;
           for (const b of toArray(detail.buff)) {
@@ -711,14 +795,14 @@ export class StatusCatalogService {
             const desc = [String((b as any).detail || '').trim(), String((b as any).effect || '').trim()]
               .filter(Boolean)
               .join(' | ');
-            recordItem((b as any).status, 'buff', 'player', undefined, desc, abName);
+            recordItem((b as any).status, 'buff', 'player', undefined, desc, fallbackCtx);
           }
           for (const d of toArray(detail.debuff)) {
             if (!d || typeof d !== 'object') continue;
             const desc = [String((d as any).detail || '').trim(), String((d as any).effect || '').trim()]
               .filter(Boolean)
               .join(' | ');
-            recordItem((d as any).status, 'debuff', 'boss', undefined, desc, abName);
+            recordItem((d as any).status, 'debuff', 'boss', undefined, desc, fallbackCtx);
           }
         }
       }

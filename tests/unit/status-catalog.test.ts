@@ -6,6 +6,7 @@ import {
   BUILTIN_KNOWN_STATUSES,
   StatusCatalogService,
   normalizeStatusId,
+  sanitizeStatusEnemyContext,
   sortStatusVariants,
   buildGbfStatusIconCandidateIds,
   buildGbfStatusIconFallbackUrls,
@@ -419,6 +420,91 @@ local effects = {}
       const reloaded = StatusCatalogService.listEntries({ filter: 'all' }, catalogPath).entries.find(e => e.baseId === '3270');
       expect(reloaded?.name).toBe('Heavy');
       expect(reloaded?.description).toBe('Catatan pribadi');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('records only enemy names in contexts and strips legacy account, template, and skill names on load', () => {
+    expect(sanitizeStatusEnemyContext('Lvl 250 Demeter')).toBe('Lvl 250 Demeter');
+    expect(sanitizeStatusEnemyContext('Lvl 30 Controlled Beast')).toBe('Lvl 30 Controlled Beast');
+    expect(sanitizeStatusEnemyContext('Live Scan (SampleUser)')).toBe('');
+    expect(sanitizeStatusEnemyContext('Rekaman Rotasi (SampleUser)')).toBe('');
+    expect(sanitizeStatusEnemyContext('GW NM250 - Smart Full Auto')).toBe('');
+    expect(sanitizeStatusEnemyContext('Event extreme')).toBe('');
+    expect(sanitizeStatusEnemyContext('Full Arsenal IV +')).toBe('');
+    expect(sanitizeStatusEnemyContext('Dazzling Dreams ++')).toBe('');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gbf-status-enemy-ctx-'));
+    const catalogPath = path.join(tmpDir, 'status-catalog.json');
+    try {
+      // Seed a legacy catalog containing polluted contexts alongside a real enemy name
+      fs.writeFileSync(
+        catalogPath,
+        JSON.stringify({
+          version: 1,
+          updatedAt: Date.now(),
+          entries: {
+            '1008': {
+              baseId: '1008',
+              sampleStatus: '1008_2',
+              kind: 'debuff',
+              owner: 'player',
+              known: true,
+              name: 'Poisoned',
+              description: 'User note kept',
+              effectTag: 'normal',
+              maxObservedStack: 2,
+              firstSeenAt: 1,
+              lastSeenAt: 1,
+              seenCount: 10,
+              contexts: [
+                'GW NM250 - Smart Full Auto',
+                'Live Scan (SampleUser)',
+                'Rekaman Rotasi (SampleUser)',
+                'Full Arsenal IV +',
+                'Lvl 250 Demeter',
+              ],
+              source: 'user',
+            },
+          },
+        }),
+        'utf-8'
+      );
+
+      StatusCatalogService.invalidateCache(catalogPath);
+      const loaded = StatusCatalogService.loadStore(catalogPath);
+      expect(loaded.entries['1008'].contexts).toEqual(['Lvl 250 Demeter']);
+      expect(loaded.entries['1008'].description).toBe('User note kept');
+
+      // Live observation with boss name + noisy template/ability metadata should store enemy name only
+      StatusCatalogService.observeBattlePayload(
+        {
+          boss: { param: [{ name: { en: 'Lvl 50 Undying Icon of Heroism' }, condition: { buff: [{ status: '8123' }] } }] },
+          player: { param: [{ condition: { buff: [{ status: '8124' }] } }] },
+          ability: {
+            '1': {
+              list: {
+                '1': [
+                  {
+                    'ability-name': 'Servin\u0027 the Look +',
+                    ability_detail: {
+                      buff: [{ status: '8125', detail: 'Boosts triple attack rate' }],
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+        'Live Scan (SampleUser)',
+        catalogPath
+      );
+
+      const afterObs = StatusCatalogService.loadStore(catalogPath);
+      expect(afterObs.entries['8123'].contexts).toEqual(['Lvl 50 Undying Icon of Heroism']);
+      expect(afterObs.entries['8124'].contexts).toEqual(['Lvl 50 Undying Icon of Heroism']);
+      expect(afterObs.entries['8125'].contexts).toEqual(['Lvl 50 Undying Icon of Heroism']);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -517,8 +517,36 @@ export class CdpConnectionManager {
     }
   }
 
-  public async optimizePageEnvironment(page: Page): Promise<void> {
-    const headlessCpuDietScript = `
+  // Bagian ini membangun skrip diet CPU headless dengan kebijakan rAF dinamis berdasarkan HEADLESS_RAF_FPS.
+  public static buildPageDietScript(rafFps: number = config.HEADLESS_RAF_FPS): string {
+    const clampedFps = Number.isFinite(rafFps) ? Math.max(0, Math.min(120, Math.round(rafFps))) : 60;
+    const shouldThrottleRaf = clampedFps > 0 && clampedFps < 60;
+    const targetFrameMs = shouldThrottleRaf ? Math.max(16, Math.round(1000 / clampedFps)) : 16;
+
+    const rafBlock = shouldThrottleRaf
+      ? `
+        if (!window.__gbf_raf_throttler_installed__ && !window.__gbfRafThrottled15Fps) {
+          window.__gbf_raf_throttler_installed__ = true;
+          window.__gbfRafTargetFps = ${clampedFps};
+          ${clampedFps === 15 ? 'window.__gbfRafThrottled15Fps = true;' : ''}
+          try {
+            let lastRafMs = 0;
+            window.requestAnimationFrame = function(cb) {
+              const now = performance.now();
+              const wait = Math.max(16, ${targetFrameMs} - Math.max(0, now - lastRafMs));
+              return window.setTimeout(function() {
+                lastRafMs = performance.now();
+                cb(lastRafMs);
+              }, wait);
+            };
+            window.cancelAnimationFrame = function(id) {
+              window.clearTimeout(id);
+            };
+          } catch (e) {}
+        }`
+      : `window.__gbfRafTargetFps = 60;`;
+
+    return `
       (() => {
         try {
           localStorage.setItem('sound_bgm_volume', '0');
@@ -557,10 +585,7 @@ export class CdpConnectionManager {
           document.addEventListener('DOMContentLoaded', injectCssDiet, { once: true });
         }
 
-        // 2. Layer 2 CreateJS Battle Sprite Sheet 1x1 Transparent GIF Interceptor:
-        // Replaces heavy battle animation sprite sheets (/cjs/, /effect/, /bg/, /motion/) with an in-memory
-        // 43-byte 1x1 transparent GIF so PreloadJS fires onload in <0.01ms with 0 libpng decompression CPU
-        // and 0 16MB RGBA bitmap allocations on F5 reloads, while keeping CAPTCHA and assist lobby icons intact.
+        // 2. Layer 2 CreateJS Battle Sprite Sheet 1x1 Transparent GIF Interceptor
         if (!window.__gbfLayer2SpriteDietInstalled) {
           window.__gbfLayer2SpriteDietInstalled = true;
           const BLANK_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
@@ -602,34 +627,10 @@ export class CdpConnectionManager {
           } catch (e) {}
         }
 
-        // 3. requestAnimationFrame Policy:
-        // On low-CPU VPS production servers (no GPU), cap rAF to 15 FPS to save SwiftShader CPU.
-        // On local PCs, preserve native 60Hz rAF so CreateJS skill/Full Auto/summon transitions run at full speed (~60s)
-        // while 1x1 battle sprites + 1-FPS Canvas/WebGL paint gating below keep GPU/VRAM load minimal.
-        ${config.isProduction ? `
-        if (!window.__gbf_raf_throttler_installed__ && !window.__gbfRafThrottled15Fps) {
-          window.__gbf_raf_throttler_installed__ = true;
-          window.__gbfRafThrottled15Fps = true;
-          try {
-            let lastRafMs = 0;
-            window.requestAnimationFrame = function(cb) {
-              const now = performance.now();
-              const wait = Math.max(16, 66 - Math.max(0, now - lastRafMs));
-              return window.setTimeout(function() {
-                lastRafMs = performance.now();
-                cb(lastRafMs);
-              }, wait);
-            };
-            window.cancelAnimationFrame = function(id) {
-              window.clearTimeout(id);
-            };
-          } catch (e) {}
-        }` : `window.__gbfRafTargetFps = 60;`}
+        // 3. requestAnimationFrame Policy (configurable via HEADLESS_RAF_FPS)
+        ${rafBlock}
 
-        // 3. Canvas 2D & WebGL (SwiftShader) Software Rasterizer Diet:
-        // Only rasterize pixels onto <canvas> (2D or WebGL) during a 35ms window once per 1000ms (~1 FPS paint).
-        // Eliminates ~96.5% of CPU bitmap blitting and SwiftShader WebGL shader calls in --type=gpu-process,
-        // while keeping 100% of CreateJS TweenJS/Timeline ticks and game state transitions running at full speed.
+        // 4. Canvas 2D & WebGL (SwiftShader) Software Rasterizer Diet (~1 FPS paint)
         if (!window.__gbf_canvas_throttler_installed__) {
           window.__gbf_canvas_throttler_installed__ = true;
           const shouldPaintCanvas = () => (Date.now() % 1000) < 35;
@@ -690,6 +691,10 @@ export class CdpConnectionManager {
         }
       })();
     `;
+  }
+
+  public async optimizePageEnvironment(page: Page): Promise<void> {
+    const headlessCpuDietScript = CdpConnectionManager.buildPageDietScript(config.HEADLESS_RAF_FPS);
 
     try {
       // Persist on Puppeteer's main Page CDP session (NEVER detach, or Chromium wipes addScriptToEvaluateOnNewDocument on F5 reload!)

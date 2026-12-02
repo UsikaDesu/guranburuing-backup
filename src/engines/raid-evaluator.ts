@@ -20,7 +20,36 @@ export enum RaidDisqualificationReason {
   HP_PER_PLAYER_TOO_LOW = 1 << 7,
   SCORE_BELOW_MIN = 1 << 8,
   FAILED_ASYNC_CONDITION = 1 << 9,
-  STALLED = 1 << 10
+  STALLED = 1 << 10,
+  HOST_ABANDONED = 1 << 11,
+  TIME_EXPIRED = 1 << 12
+}
+
+/**
+ * Returns true if the quest host job icon indicates owner_job_id = 0 (host retreated/abandoned).
+ */
+export function isHostAbandonedJobIcon(jobIconAlt?: string | null, jobIconSrc?: string | null): boolean {
+  const alt = (jobIconAlt ?? '').trim();
+  if (alt === '0') return true;
+  const src = (jobIconSrc ?? '').trim();
+  return src !== '' && /\/job\/0(?:\.png)?(?:[?#]|$)/i.test(src);
+}
+
+/**
+ * Parses GBF assist card remaining timer text (e.g. "01:29:23" or "05:10") into seconds.
+ */
+export function parseRemainingTimeSec(text?: string | null): number | undefined {
+  const trimmed = (text ?? '').trim();
+  if (!trimmed) return undefined;
+  const hms = trimmed.match(/(\d+):(\d{2}):(\d{2})/);
+  if (hms) {
+    return Number(hms[1]) * 3600 + Number(hms[2]) * 60 + Number(hms[3]);
+  }
+  const ms = trimmed.match(/(\d+):(\d{2})/);
+  if (ms) {
+    return Number(ms[1]) * 60 + Number(ms[2]);
+  }
+  return undefined;
 }
 
 /**
@@ -68,6 +97,10 @@ export interface RaidCandidate {
   reason?: string;
   evaluation?: RaidEvaluationResult;
   velocity?: RaidVelocityMetrics;
+  ownerJobId?: string;
+  hostAbandoned?: boolean;
+  hostName?: string;
+  remainingTimeSec?: number;
 }
 
 export type AsyncRaidCondition = (candidate: RaidCandidate) => Promise<boolean> | boolean;
@@ -87,6 +120,10 @@ export interface RaidEvaluationOptions {
   adaptive?: boolean;       // Enable adaptive fallback: if no candidate meets strict S/A thresholds, degrade to pick best most-joined active raid
   velocity?: RaidVelocityMetrics; // Live velocity telemetry for candidate
   trackVelocity?: boolean;  // Automatically look up / record velocity in RaidVelocityTracker
+  skipHostAbandoned?: boolean; // Disqualify raids where Quest Host retreated (owner_job_id=0 / job/0.png). Default: true.
+  hostAbandoned?: boolean;
+  minRemainingSec?: number;
+  remainingTimeSec?: number;
 }
 
 export interface ParallelEvaluationOptions {
@@ -334,7 +371,62 @@ export class RaidEvaluator {
     const vKey = options.velocity
       ? `${options.velocity.observations}:${options.velocity.hpBurnPerSec}:${options.velocity.isStalled ? 1 : 0}`
       : 'nov';
-    return `${raidId || 'noid'}:${hpPct}:${players}:${maxPlayers}:${options.strategy || 'honor'}:${options.minScore ?? 40}:${options.minHpPct ?? 0}:${options.maxHpPct ?? 0}:${options.minPlayers ?? 0}:${options.maxPlayers ?? 0}:${vKey}`;
+    const hostKey = `${options.skipHostAbandoned === false ? 0 : 1}:${options.hostAbandoned ? 1 : 0}:${options.minRemainingSec ?? -1}:${options.remainingTimeSec ?? -1}`;
+    return `${raidId || 'noid'}:${hpPct}:${players}:${maxPlayers}:${options.strategy || 'honor'}:${options.minScore ?? 40}:${options.minHpPct ?? 0}:${options.maxHpPct ?? 0}:${options.minPlayers ?? 0}:${options.maxPlayers ?? 0}:${vKey}:${hostKey}`;
+  }
+
+  private static evaluatePreConditions(options: RaidEvaluationOptions): RaidEvaluationResult | null {
+    if (options.skipHostAbandoned !== false && options.hostAbandoned === true) {
+      const flags = RaidDisqualificationReason.HOST_ABANDONED;
+      return {
+        score: 0,
+        grade: 'F',
+        viable: false,
+        reason: 'Host has already abandoned/retreated from this raid (owner_job_id=0)',
+        details: { hpScore: 0, playerScore: 0, sweetSpotBonus: 0, burnPenalty: 0, hpPerPlayer: 0, flags, flagsSummary: ['HOST_ABANDONED'] }
+      };
+    }
+    if (
+      options.minRemainingSec !== undefined &&
+      options.remainingTimeSec !== undefined &&
+      options.remainingTimeSec < options.minRemainingSec
+    ) {
+      const flags = RaidDisqualificationReason.TIME_EXPIRED;
+      return {
+        score: 0,
+        grade: 'F',
+        viable: false,
+        reason: `Remaining raid time (${options.remainingTimeSec}s) is below minimum (${options.minRemainingSec}s)`,
+        details: { hpScore: 0, playerScore: 0, sweetSpotBonus: 0, burnPenalty: 0, hpPerPlayer: 0, flags, flagsSummary: ['TIME_EXPIRED'] }
+      };
+    }
+    return null;
+  }
+
+  private static withCandidateContext(c: RaidCandidate, options: RaidEvaluationOptions): RaidEvaluationOptions {
+    return {
+      ...options,
+      ...(c.velocity ? { velocity: c.velocity } : {}),
+      hostAbandoned: c.hostAbandoned ?? options.hostAbandoned,
+      remainingTimeSec: c.remainingTimeSec ?? options.remainingTimeSec
+    };
+  }
+
+  private static isAdaptiveEligible(c: RaidCandidate, deadSet: Set<string>, options: RaidEvaluationOptions): boolean {
+    if (c.raidId && deadSet.has(c.raidId)) return false;
+    if (options.skipHostAbandoned !== false && c.hostAbandoned === true) return false;
+    if (
+      options.minRemainingSec !== undefined &&
+      c.remainingTimeSec !== undefined &&
+      c.remainingTimeSec < options.minRemainingSec
+    ) {
+      return false;
+    }
+    if (c.players >= (c.maxPlayers || 30)) return false;
+    if (c.hpPct < (options.minHpPct ?? 1)) return false;
+    if (options.maxHpPct !== undefined && c.hpPct > options.maxHpPct) return false;
+    if (c.players < 1) return false;
+    return true;
   }
 
   /**
@@ -359,13 +451,15 @@ export class RaidEvaluator {
       if (cached) return cached;
     }
 
-    let result: RaidEvaluationResult;
-    if (options.strategy === 'farm') {
-      result = this.evaluateFarmCandidate(hpPct, players, maxPlayers, options, raidId, precomputedDeadSet);
-    } else if (options.strategy === 'otk_burst' || options.strategy === 'leech') {
-      result = this.evaluateOtkBurstCandidate(hpPct, players, maxPlayers, options, raidId, precomputedDeadSet);
-    } else {
-      result = this.evaluateHonorCandidate(hpPct, players, maxPlayers, options, raidId, precomputedDeadSet);
+    let result = this.evaluatePreConditions(options);
+    if (!result) {
+      if (options.strategy === 'farm') {
+        result = this.evaluateFarmCandidate(hpPct, players, maxPlayers, options, raidId, precomputedDeadSet);
+      } else if (options.strategy === 'otk_burst' || options.strategy === 'leech') {
+        result = this.evaluateOtkBurstCandidate(hpPct, players, maxPlayers, options, raidId, precomputedDeadSet);
+      } else {
+        result = this.evaluateHonorCandidate(hpPct, players, maxPlayers, options, raidId, precomputedDeadSet);
+      }
     }
 
     if (options.useCache) {
@@ -1063,7 +1157,7 @@ export class RaidEvaluator {
     const deadSet = this.normalizeDeadIds(options.deadRaidIds);
 
     const evaluated = candidates.map(c => {
-      const candidateOptions = c.velocity ? { ...options, velocity: c.velocity } : options;
+      const candidateOptions = this.withCandidateContext(c, options);
       const evaluation = RaidEvaluator.evaluateCandidate(
         c.hpPct,
         c.players,
@@ -1087,14 +1181,7 @@ export class RaidEvaluator {
 
     if (viableCandidates.length === 0) {
       if (options.adaptive) {
-        const adaptiveCandidates = evaluated.filter(c => {
-          if (c.raidId && deadSet.has(c.raidId)) return false;
-          if (c.players >= (c.maxPlayers || 30)) return false;
-          if (c.hpPct < (options.minHpPct ?? 1)) return false;
-          if (options.maxHpPct !== undefined && c.hpPct > options.maxHpPct) return false;
-          if (c.players < 1) return false;
-          return true;
-        });
+        const adaptiveCandidates = evaluated.filter(c => this.isAdaptiveEligible(c, deadSet, options));
 
         if (adaptiveCandidates.length > 0) {
           adaptiveCandidates.sort((a, b) => {
@@ -1153,7 +1240,7 @@ export class RaidEvaluator {
     ];
 
     const evaluateSingle = async (c: RaidCandidate): Promise<RaidCandidate> => {
-      const candidateOptions = c.velocity ? { ...options, velocity: c.velocity } : options;
+      const candidateOptions = this.withCandidateContext(c, options);
       const evaluation = RaidEvaluator.evaluateCandidate(
         c.hpPct,
         c.players,
@@ -1227,14 +1314,7 @@ export class RaidEvaluator {
     if (viableCandidates.length === 0) {
       if (options.adaptive) {
         const deadSet = this.normalizeDeadIds(options.deadRaidIds);
-        const adaptiveCandidates = evaluated.filter(c => {
-          if (c.raidId && deadSet.has(c.raidId)) return false;
-          if (c.players >= (c.maxPlayers || 30)) return false;
-          if (c.hpPct < (options.minHpPct ?? 1)) return false;
-          if (options.maxHpPct !== undefined && c.hpPct > options.maxHpPct) return false;
-          if (c.players < 1) return false;
-          return true;
-        });
+        const adaptiveCandidates = evaluated.filter(c => this.isAdaptiveEligible(c, deadSet, options));
 
         if (adaptiveCandidates.length > 0) {
           adaptiveCandidates.sort((a, b) => {

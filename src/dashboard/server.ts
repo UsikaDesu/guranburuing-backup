@@ -2428,15 +2428,13 @@ function getAllRecordersRecord(): Record<string, ReturnType<typeof getRecorderSn
 }
 
 function buildTemplateFromRecorder(rec: AccountMacroRecorder) {
-  const account = AccountRegistry.getAccountById(rec.accountId);
-  const accName = account ? account.name : rec.accountId;
   const steps = rec.steps.map(s => ({ ...s.step }));
   const hasConfirm = steps.some(s => s.code === 'confirm_result');
   if (!hasConfirm && steps.length > 0) {
     steps.push({ code: 'confirm_result', name: 'Confirm Battle Result & Rerun' });
   }
   const tmpl: Record<string, any> = {
-    name: `Rekaman Rotasi (${accName})`,
+    name: 'Rekaman Rotasi',
     description: `Hasil rekaman otomatis ${steps.length} step (${rec.currentTurn} turn).`,
     accountId: rec.accountId,
     mode: 'combat',
@@ -3923,7 +3921,7 @@ async function startDashboardServer(): Promise<void> {
           ...StatusCatalogService.listEntries(),
         };
       }
-      const res = StatusCatalogService.observeBattlePayload(snapPayload, `Live Scan (${account.name})`);
+      const res = StatusCatalogService.observeBattlePayload(snapPayload);
       return {
         success: true,
         newlyDiscovered: res.newlyDiscovered,

@@ -305,29 +305,38 @@ export const SEARCH_RAID_CATALOG: readonly SearchRaidDefinition[] = Object.freez
   // Apex / Super Endgame: Stage 12081 & 12091
   // ---------------------------------------------------------------------------
   {
-    questId: '305361',
+    questId: '305311',
     stageId: '12081',
     stageType: '2',
-    name: 'Super Ultimate Bahamut',
-    aliases: ['super ultimate bahamut', 'subaha', 'スパバハ', 'スーパーアルティメットバハムート'],
+    name: 'Rage of Super Ultimate Bahamut',
+    aliases: [
+      'rage of super ultimate bahamut', 'super ultimate bahamut', 'subaha', 'subhl',
+      'スパバハ', 'スーパーアルティメットバハムート'
+    ],
     bossName: 'Super Ultimate Bahamut',
     category: 'apex'
   },
   {
-    questId: '305541',
-    stageId: '12081',
+    questId: '305491',
+    stageId: '12091',
     stageType: '2',
-    name: 'The Six Dragons of Hexachrome',
-    aliases: ['the six dragons of hexachrome', 'hexachrome', '天元', '天元たる六色の理'],
-    bossName: 'Hexachrome',
+    name: 'Hexachromatic Hierarch',
+    aliases: [
+      'hexachromatic hierarch', 'hexachromatic', 'hexa', 'hexa-hl', 'tengen',
+      'the six dragons of hexachrome', 'hexachrome', '天元', '天元たる六色の理'
+    ],
+    bossName: 'Hexachromatic Hierarch',
     category: 'apex'
   },
   {
     questId: '305581',
-    stageId: '12081',
+    stageId: '12091',
     stageType: '2',
-    name: 'Dark Rapture (Zero)',
-    aliases: ['dark rapture (zero)', 'dark rapture zero', 'faazero', 'faa-zero', 'ルシゼロ'],
+    name: 'Dark Rapture Zero',
+    aliases: [
+      'dark rapture zero', 'dark rapture (zero)', 'faazero', 'faa-zero', 'faa0', 'luci0',
+      'ルシゼロ', 'ダーク・ラプチャー・ゼロ'
+    ],
     bossName: 'Lucilius (Zero)',
     category: 'apex'
   },
